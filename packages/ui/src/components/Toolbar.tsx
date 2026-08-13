@@ -14,6 +14,10 @@ import {
   FileDown,
   FileUp,
   Copy,
+  Table2,
+  Rows3,
+  Columns3,
+  Trash2,
 } from "lucide-react";
 import { sanitizeFilename } from "../utils/format";
 
@@ -76,6 +80,13 @@ export function Toolbar({ editor, note, onInsertImage, extraActions }: ToolbarPr
         title="标题 3"
       >
         H3
+      </ToolbarButton>
+      <ToolbarButton
+        onClick={() => editor.chain().focus().toggleHeading({ level: 4 }).run()}
+        active={editor.isActive("heading", { level: 4 })}
+        title="标题 4"
+      >
+        H4
       </ToolbarButton>
 
       <ToolbarDivider />
@@ -158,6 +169,34 @@ export function Toolbar({ editor, note, onInsertImage, extraActions }: ToolbarPr
       <ToolbarButton onClick={onInsertImage} title="插入图片">
         <ImagePlus className="h-4 w-4" />
       </ToolbarButton>
+
+      <ToolbarDivider />
+
+      <ToolbarButton
+        onClick={() => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()}
+        title="插入表格"
+      >
+        <Table2 className="h-4 w-4" />
+      </ToolbarButton>
+      {editor.isActive("table") && (
+        <>
+          <ToolbarButton onClick={() => editor.chain().focus().addRowAfter().run()} title="在下方添加行">
+            <Rows3 className="h-4 w-4" />
+          </ToolbarButton>
+          <ToolbarButton onClick={() => editor.chain().focus().addColumnAfter().run()} title="在右侧添加列">
+            <Columns3 className="h-4 w-4" />
+          </ToolbarButton>
+          <ToolbarButton onClick={() => editor.chain().focus().deleteRow().run()} title="删除当前行">
+            <Rows3 className="h-4 w-4 opacity-60" />
+          </ToolbarButton>
+          <ToolbarButton onClick={() => editor.chain().focus().deleteColumn().run()} title="删除当前列">
+            <Columns3 className="h-4 w-4 opacity-60" />
+          </ToolbarButton>
+          <ToolbarButton onClick={() => editor.chain().focus().deleteTable().run()} title="删除表格">
+            <Trash2 className="h-4 w-4" />
+          </ToolbarButton>
+        </>
+      )}
 
       <ToolbarDivider />
 

@@ -102,7 +102,7 @@ export function ClipboardPanel({
       for (const card of cards) card.style.width = `${columnWidth}px`;
       for (const card of cards) {
         const column = columnHeights.indexOf(Math.min(...columnHeights));
-        const top = columnHeights[column];
+        const top = columnHeights[column] ?? 0;
         card.style.left = `${column * (columnWidth + gap)}px`;
         card.style.top = `${top}px`;
         columnHeights[column] = top + card.getBoundingClientRect().height + gap;

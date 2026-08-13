@@ -42,6 +42,28 @@
   line-height: 1.75rem;
 }
 
+.tiptap h4 {
+  margin: 0.875rem 0 0.5rem;
+  color: #1f2937;
+  font-size: 1.125rem;
+  font-weight: 600;
+  line-height: 1.75rem;
+}
+
+.tiptap :where(h5, h6, h7) {
+  display: block;
+  margin: 0.5rem 0;
+  color: #1f2937;
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.625;
+}
+
+.tiptap :where(h1, h2, h3, h4, h5, h6, h7)[data-heading-number]::before {
+  content: attr(data-heading-number);
+  margin-right: 0.25em;
+}
+
 .tiptap ul {
   margin: 0.5rem 0;
   padding-left: 1.5rem;
@@ -111,6 +133,60 @@
   margin: 1rem 0;
   border-radius: 0.5rem;
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+}
+
+/* Markdown-compatible tables */
+.tiptap .tableWrapper {
+  margin: 1rem 0;
+  overflow-x: auto;
+}
+
+.tiptap table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.tiptap :where(th, td) {
+  position: relative;
+  min-width: 4rem;
+  border: 1px solid #d1d5db;
+  padding: 0.5rem 0.625rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.tiptap th {
+  background: #f3f4f6;
+  color: #1f2937;
+  font-weight: 600;
+}
+
+.tiptap :where(th, td) > p {
+  margin: 0;
+}
+
+.tiptap .selectedCell::after {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: rgb(59 130 246 / 0.12);
+  content: "";
+  pointer-events: none;
+}
+
+.tiptap .column-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  bottom: -2px;
+  width: 4px;
+  background: #3b82f6;
+  pointer-events: none;
+}
+
+.resize-cursor {
+  cursor: col-resize;
 }
 
 /* Task list */

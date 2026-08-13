@@ -1,6 +1,15 @@
 // Shared UI components
 export { Toolbar, ToolbarButton, ToolbarDivider } from "./components/Toolbar";
 export { InlineMarkdownMarkRules } from "./components/MarkdownRules";
+export {
+  HeadingNumbering,
+  defaultHeadingNumberFormatter,
+  formatChineseInteger,
+} from "./editor/HeadingNumbering";
+export type {
+  HeadingNumberFormatter,
+  HeadingNumberingOptions,
+} from "./editor/HeadingNumbering";
 export { ClipboardPanel, ClipboardCard } from "./components/ClipboardPanel";
 export { EmptyState } from "./components/EmptyState";
 export { EditorSkeleton } from "./components/EditorSkeleton";

@@ -332,6 +332,67 @@ test("imports markdown and renders markdown shortcuts live", async ({ page }) =>
   await expect(page.getByTitle("导出 Markdown")).toBeVisible();
 });
 
+test("numbers seven heading levels dynamically and round-trips markdown tables", async ({ page }) => {
+  await page.getByTitle("新建便签 (Ctrl+N)").click();
+
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByTitle("导入 Markdown").click();
+  const fileChooser = await chooser;
+  await fileChooser.setFiles({
+    name: "outline-table.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from([
+      "# 第一章",
+      "",
+      "## 范围",
+      "",
+      "####### 深层标题",
+      "",
+      "# 第二章",
+      "",
+      "| 名称 | 数量 |",
+      "| --- | ---: |",
+      "| 苹果 | 2 |",
+    ].join("\n"), "utf-8"),
+  });
+
+  const headings = page.locator(".tiptap :is(h1, h2, h3, h4, h5, h6, h7)");
+  await expect(headings).toHaveCount(4);
+  await expect(headings.nth(0)).toHaveAttribute("data-heading-number", "一、");
+  await expect(headings.nth(1)).toHaveAttribute("data-heading-number", "1.1 ");
+  await expect(headings.nth(2)).toHaveAttribute("data-heading-number", "1.1.1.1.1.1.1 ");
+  await expect(headings.nth(3)).toHaveAttribute("data-heading-number", "二、");
+  await expect(page.locator(".tiptap h7")).toHaveText("深层标题");
+
+  // Adding a chapter before the first one must immediately renumber all later headings.
+  await headings.nth(0).click();
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("# 新章节 ");
+  await expect(page.locator(".tiptap h1").nth(0)).toHaveAttribute("data-heading-number", "一、");
+  await expect(page.locator(".tiptap h1").nth(1)).toHaveAttribute("data-heading-number", "二、");
+  await expect(page.locator(".tiptap h1").nth(2)).toHaveAttribute("data-heading-number", "三、");
+
+  await expect(page.locator(".tiptap table")).toBeVisible();
+  await expect(page.locator(".tiptap th")).toHaveCount(2);
+  await expect(page.locator(".tiptap td")).toHaveCount(2);
+  await page.locator(".tiptap td").first().click();
+  await page.getByTitle("在下方添加行").click();
+  await expect(page.locator(".tiptap td")).toHaveCount(4);
+
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByTitle("复制为 Markdown").click();
+  const markdown = await page.evaluate(() => navigator.clipboard.readText());
+  expect(markdown).toContain("####### 深层标题");
+  expect(markdown).toContain("| 名称");
+  expect(markdown).toContain("| 苹果");
+
+  await expect(page.getByTitle("标题 4")).toBeVisible();
+  await expect(page.getByTitle("标题 5")).toHaveCount(0);
+  await expect(page.getByTitle("标题 6")).toHaveCount(0);
+  await expect(page.getByTitle("标题 7")).toHaveCount(0);
+});
+
 test("captures, searches, pins, copies, and deletes clipboard history", async ({ page }) => {
   await page.evaluate(() => localStorage.setItem("quicknote-e2e-system-clipboard", "https://example.com/shared"));
   await page.getByRole("button", { name: "剪贴板" }).click();
