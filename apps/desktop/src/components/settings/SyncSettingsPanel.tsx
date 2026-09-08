@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { X, RotateCcw, Pin, PinOff, Trash2, Eraser, Cloud, Server, Keyboard, Save, RefreshCw } from "lucide-react";
-import type { ShortcutConfig, ShortcutConfigInput, SyncConfig, SyncConfigInput, SyncStatus, WebDavGcReport, WebDavStorageStatus } from "@/types";
+import { X, RotateCcw, Pin, PinOff, Trash2, Eraser, Cloud, Server, Keyboard, Save, RefreshCw, Archive } from "lucide-react";
+import type { BackupReport, ShortcutConfig, ShortcutConfigInput, SyncConfig, SyncConfigInput, SyncStatus, WebDavGcReport, WebDavStorageStatus } from "@/types";
 import { ShortcutCaptureInput } from "./ShortcutCaptureInput";
 
 type SyncSettingsPanelProps = {
@@ -13,11 +13,12 @@ type SyncSettingsPanelProps = {
   onGetWebdavStorageStatus: () => Promise<WebDavStorageStatus>;
   onRunWebdavGc: () => Promise<WebDavGcReport>;
   onSaveShortcuts: (input: ShortcutConfigInput) => Promise<ShortcutConfig>;
+  onCreateBackup: () => Promise<BackupReport>;
 };
 
 export function SyncSettingsPanel({
   config, status, error, shortcutConfig, shortcutError, onClose, onSave,
-  onSync, onTestWebdav, onTestCloud, onGetWebdavStorageStatus, onRunWebdavGc, onSaveShortcuts,
+  onSync, onTestWebdav, onTestCloud, onGetWebdavStorageStatus, onRunWebdavGc, onSaveShortcuts, onCreateBackup,
 }: SyncSettingsPanelProps) {
   const [enabled, setEnabled] = useState(config?.enabled ?? false);
   const [endpoint, setEndpoint] = useState(config?.endpoint ?? "");
@@ -27,6 +28,7 @@ export function SyncSettingsPanel({
   const [cloudUrl, setCloudUrl] = useState(config?.cloud_url ?? "");
   const [cloudEmail, setCloudEmail] = useState(config?.cloud_email ?? "");
   const [cloudPassword, setCloudPassword] = useState("");
+  const [confirmCloudMerge, setConfirmCloudMerge] = useState(false);
   const [quickNoteShortcut, setQuickNoteShortcut] = useState(shortcutConfig?.quick_note ?? "");
   const [clipboardShortcut, setClipboardShortcut] = useState(shortcutConfig?.clipboard_history ?? "");
   const [alternateShortcut, setAlternateShortcut] = useState(shortcutConfig?.quick_note_alternate ?? "");
@@ -38,6 +40,11 @@ export function SyncSettingsPanel({
   const [shortcutsMsg, setShortcutsMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [storage, setStorage] = useState<WebDavStorageStatus | null>(null);
   const [runningGc, setRunningGc] = useState(false);
+  const [creatingBackup, setCreatingBackup] = useState(false);
+  const [backupMessage, setBackupMessage] = useState<string | null>(null);
+  const desiredCloudScope = `cloud:${cloudUrl.trim().replace(/\/+$/, "")}:${cloudEmail.trim().toLowerCase()}`;
+  const needsCloudMergeConfirmation = cloudEnabled
+    && config?.cloud_authority_scope !== desiredCloudScope;
 
   useEffect(() => {
     if (!config) return;
@@ -100,6 +107,7 @@ export function SyncSettingsPanel({
         cloud_url: cloudUrl,
         cloud_email: cloudEmail,
         cloud_password: cloudPassword || undefined,
+        confirm_cloud_merge: false,
       });
       if (enabled) {
         try {
@@ -127,6 +135,9 @@ export function SyncSettingsPanel({
     setSavingCloud(true);
     setCloudMsg(null);
     try {
+      if (cloudEnabled && cloudPassword) {
+        await onTestCloud(cloudUrl.trim(), cloudEmail.trim(), cloudPassword);
+      }
       await onSave({
         enabled,
         provider: "webdav",
@@ -137,20 +148,13 @@ export function SyncSettingsPanel({
         cloud_url: cloudUrl,
         cloud_email: cloudEmail,
         cloud_password: cloudPassword || undefined,
+        confirm_cloud_merge: confirmCloudMerge,
       });
-      if (cloudEnabled && cloudPassword) {
-        try {
-          await onTestCloud(cloudUrl.trim(), cloudEmail.trim(), cloudPassword);
-          setCloudMsg({ ok: true, text: "登录成功，配置已保存" });
-        } catch (connErr) {
-          setCloudMsg({ ok: false, text: `配置已保存，但登录验证失败：${connErr instanceof Error ? connErr.message : String(connErr)}` });
-        }
-      } else {
-        setCloudMsg({ ok: true, text: "云同步配置已保存" });
-      }
+      setCloudMsg({ ok: true, text: cloudEnabled ? "云账号已确认，配置已保存" : "云同步配置已保存" });
       setCloudPassword("");
-    } catch {
-      // Error captured by useSync
+      setConfirmCloudMerge(false);
+    } catch (err) {
+      setCloudMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
     } finally {
       setSavingCloud(false);
     }
@@ -170,6 +174,19 @@ export function SyncSettingsPanel({
       setShortcutsMsg({ ok: false, text: "保存失败，请重试" });
     } finally {
       setSavingShortcuts(false);
+    }
+  };
+
+  const createBackup = async () => {
+    setCreatingBackup(true);
+    setBackupMessage(null);
+    try {
+      const report = await onCreateBackup();
+      setBackupMessage(`已创建可恢复快照：${report.path}（数据库 ${formatBytes(report.database_bytes)}，附件 ${report.attachment_count} 个）`);
+    } catch (err) {
+      setBackupMessage(`备份失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setCreatingBackup(false);
     }
   };
 
@@ -279,15 +296,35 @@ export function SyncSettingsPanel({
                 <span className="mb-1.5 block text-xs text-gray-500">密码</span>
                 <input type="password" value={cloudPassword} onChange={(event) => setCloudPassword(event.target.value)} placeholder={cloudEnabled ? "留空则保持不变" : "云服务密码"} className="w-full rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm outline-none transition focus:border-violet-400 focus:bg-white focus:ring-2 focus:ring-violet-50" />
               </label>
+              {needsCloudMergeConfirmation && (
+                <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
+                  <input type="checkbox" checked={confirmCloudMerge} onChange={(event) => setConfirmCloudMerge(event.target.checked)} className="mt-0.5 h-4 w-4 accent-amber-600" />
+                  <span>我确认将本机便签、附件和剪贴板数据合并到这个云账号。该操作不会静默清空任一端数据，无法排序的并发版本会保留冲突副本。</span>
+                </label>
+              )}
               {cloudMsg && <p className={`rounded-lg px-3 py-2 text-xs border ${cloudMsg.ok ? "bg-green-50 text-green-700 border-green-100" : "bg-red-50 text-red-700 border-red-100"}`}>{cloudMsg.text}</p>}
               <button
                 type="button"
                 onClick={() => void saveCloud()}
-                disabled={savingCloud}
+                disabled={savingCloud || (needsCloudMergeConfirmation && !confirmCloudMerge)}
                 className="flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-violet-700 transition disabled:opacity-50"
               >
                 <Save className="h-3.5 w-3.5" />
                 {savingCloud ? "保存中" : "保存云同步"}
+              </button>
+            </div>
+          </section>
+
+          <section className="rounded-xl bg-white border border-gray-100 shadow-sm overflow-hidden">
+            <div className="flex items-center gap-2.5 border-b border-gray-100 bg-amber-50/40 px-4 py-3">
+              <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-100"><Archive className="h-3.5 w-3.5 text-amber-700" /></div>
+              <span className="text-xs font-semibold text-amber-700 uppercase tracking-wider">本机备份</span>
+            </div>
+            <div className="space-y-3 p-4">
+              <p className="text-xs leading-5 text-gray-500">同步用于多端合并，不等同于备份。快照会一致性复制便签数据库、Markdown 内容块和附件，可用于人工恢复。</p>
+              {backupMessage && <p className="break-all rounded-lg border border-gray-100 bg-gray-50 px-3 py-2 text-xs leading-5 text-gray-600">{backupMessage}</p>}
+              <button type="button" onClick={() => void createBackup()} disabled={creatingBackup} className="flex items-center gap-2 rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-white hover:bg-amber-700 disabled:opacity-50">
+                <Archive className="h-3.5 w-3.5" />{creatingBackup ? "正在创建" : "创建可恢复快照"}
               </button>
             </div>
           </section>

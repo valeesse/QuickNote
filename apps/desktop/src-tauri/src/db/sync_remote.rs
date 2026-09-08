@@ -1,6 +1,48 @@
 use super::*;
 
 impl Database {
+    /// Fast path for the overwhelmingly common non-concurrent remote note
+    /// update. `None` asks the caller to hydrate the full Markdown and use the
+    /// conflict-aware merge path below.
+    pub fn apply_remote_note_manifest(
+        &self,
+        remote: &Note,
+        manifest: &DocumentManifest,
+        incoming: &[quicknote_protocol::DocumentBlock],
+        remote_version: &CausalVersion,
+    ) -> Result<Option<(bool, bool)>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let local_dirty: bool = tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM sync_changes
+                WHERE synced=0 AND entity_type='note' AND entity_id=?1)",
+            params![remote.id],
+            |row| row.get(0),
+        )?;
+        if local_dirty {
+            // Let the existing path increment the local causal frontier and
+            // preserve/merge concurrent content.
+            return Ok(None);
+        }
+        let local_version = get_entity_version_locked(&tx, "note", &remote.id)?;
+        let version_to_store = match local_version.as_ref() {
+            Some(local) => match local.relation(remote_version) {
+                CausalRelation::Equal | CausalRelation::Dominates => {
+                    tx.commit()?;
+                    return Ok(Some((false, false)));
+                }
+                CausalRelation::Dominated => remote_version.clone(),
+                CausalRelation::Concurrent => return Ok(None),
+            },
+            None => remote_version.clone(),
+        };
+        upsert_remote_note_manifest_locked(&tx, remote, manifest, incoming)?;
+        set_entity_version_locked(&tx, "note", &remote.id, &version_to_store, false)?;
+        tx.commit()?;
+        Ok(Some((true, false)))
+    }
+
     pub fn apply_remote_note(
         &self,
         remote: &Note,
@@ -204,8 +246,9 @@ impl Database {
         let mut referenced_content = String::new();
         {
             let mut stmt = conn.prepare(
-                "SELECT content FROM notes
-                     UNION ALL SELECT content FROM note_versions",
+                "SELECT DISTINCT b.content FROM document_blocks b WHERE EXISTS(
+                   SELECT 1 FROM note_document_blocks n WHERE n.block_hash=b.hash)
+                 OR EXISTS(SELECT 1 FROM version_document_blocks v WHERE v.block_hash=b.hash)",
             )?;
             let contents = stmt
                 .query_map([], |row| row.get::<_, String>(0))?

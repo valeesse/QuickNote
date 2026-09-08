@@ -1,27 +1,32 @@
 import { useCallback, useEffect, useRef } from "react";
-import { SharedNoteEditor } from "@ui/index";
+import { SharedNoteEditor } from "@ui/components/NoteEditor";
 import type { Note, SaveStatus, TagSummary } from "@/types";
-import { attachmentsApi, getBaseUrl } from "@/api/client";
+import { attachmentsApi, getBaseUrl, notesApi } from "@/api/client";
+import type { NotePatchAck } from "@contracts";
 
 interface NoteEditorProps {
   note: Note;
   onUpdate: (id: string, content: string) => void;
+  onImportFile?: (id: string, baseVersion: number, file: File) => Promise<void>;
   saveStatus: SaveStatus;
   errorMessage: string | null;
   onOpenHistory?: () => void;
   onUpdateTags: (noteId: string, tags: string[]) => void;
   tags: TagSummary[];
   isSyncing?: boolean;
+  onPatchSaved?: (id: string, ack: NotePatchAck) => void;
+  onDocumentMounted?: (id: string) => void;
 }
 
 export function NoteEditor(props: NoteEditorProps) {
-  const objectUrlsRef = useRef<string[]>([]);
+  const objectUrlsRef = useRef(new Map<string, string>());
   useEffect(() => () => {
-    for (const url of objectUrlsRef.current) URL.revokeObjectURL(url);
+    for (const url of objectUrlsRef.current.values()) URL.revokeObjectURL(url);
   }, []);
   return (
     <SharedNoteEditor
       {...props}
+      onPatch={useCallback((id, baseVersion, patches) => notesApi.patch(id, baseVersion, patches), [])}
       websocketUrl={collaborationUrl(props.note.id)}
       saveImage={useCallback(async (file: File, dataUrl: string) => {
         const { bytes, mimeType } = decodeDataUrl(dataUrl);
@@ -42,10 +47,22 @@ export function NoteEditor(props: NoteEditorProps) {
   );
 }
 
-async function resolveAttachment(id: string, objectUrls: string[]): Promise<string> {
+async function resolveAttachment(id: string, objectUrls: Map<string, string>): Promise<string> {
+  const cached = objectUrls.get(id);
+  if (cached) {
+    objectUrls.delete(id);
+    objectUrls.set(id, cached);
+    return cached;
+  }
   const blob = await attachmentsApi.download(id);
   const url = URL.createObjectURL(blob);
-  objectUrls.push(url);
+  objectUrls.set(id, url);
+  while (objectUrls.size > 32) {
+    const oldest = objectUrls.entries().next().value as [string, string] | undefined;
+    if (!oldest) break;
+    objectUrls.delete(oldest[0]);
+    URL.revokeObjectURL(oldest[1]);
+  }
   return url;
 }
 
@@ -78,18 +95,14 @@ function serializeAttachments(content: string): string {
   return doc.body.innerHTML;
 }
 
-async function hydrateAttachments(content: string, objectUrls: string[]): Promise<string> {
-  for (const url of objectUrls.splice(0)) URL.revokeObjectURL(url);
+async function hydrateAttachments(content: string, objectUrls: Map<string, string>): Promise<string> {
   if (!content.includes("attachment://")) return content;
   const doc = new DOMParser().parseFromString(content, "text/html");
   const images = Array.from(doc.querySelectorAll<HTMLImageElement>("img[src^='attachment://']"));
   await Promise.all(images.map(async (image) => {
     const id = image.getAttribute("src")?.slice("attachment://".length);
     if (!id) return;
-    const blob = await attachmentsApi.download(id);
-    const url = URL.createObjectURL(blob);
-    objectUrls.push(url);
-    image.src = url;
+    image.src = await resolveAttachment(id, objectUrls);
     image.dataset.attachmentId = id;
   }));
   return doc.body.innerHTML;

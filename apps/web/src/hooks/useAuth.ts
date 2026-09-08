@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { authApi, clearAuth, getStoredUser, setAuth, subscribeToAuthExpiry } from "@/api/client";
+import { ApiError, authApi, clearAuth, getStoredUser, setAuth, subscribeToAuthExpiry } from "@/api/client";
 import type { AuthUser } from "@/types";
 
 export function useAuth() {
@@ -25,10 +25,17 @@ export function useAuth() {
         setUser(nextUser);
         setError(null);
       })
-      .catch(() => {
+      .catch((reason) => {
         if (disposed) return;
-        clearAuth();
-        setUser(null);
+        if (reason instanceof ApiError && reason.status === 401) {
+          clearAuth();
+          setUser(null);
+          return;
+        }
+        // A cached identity plus the IndexedDB/Yjs replicas make the installed
+        // personal tool usable when the server cannot be reached.
+        setUser(getStoredUser());
+        setError("当前离线，正在使用本机副本。");
       })
       .finally(() => {
         if (!disposed) setInitializing(false);

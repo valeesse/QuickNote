@@ -8,4 +8,5 @@ sqlx = ["dep:sqlx"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
 sqlx = { version = "0.8", optional = true, default-features = false, features = ["macros", "postgres"] }

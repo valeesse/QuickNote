@@ -63,6 +63,7 @@ pub(super) fn prune_unpinned_versions(conn: &Connection, note_id: &str, limit: i
            )",
         params![note_id, limit],
     )?;
+    collect_unreferenced_blocks(conn)?;
     Ok(())
 }
 
@@ -86,6 +87,13 @@ pub(super) fn normalize_fts_query(query: &str) -> String {
 }
 
 pub(super) fn html_to_text(content: &str) -> String {
+    if !content.trim_start().starts_with('<') {
+        return content
+            .lines()
+            .map(|line| line.trim_start_matches('#').trim())
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     let mut text = String::with_capacity(content.len());
     let mut in_tag = false;
     let mut last_was_space = false;

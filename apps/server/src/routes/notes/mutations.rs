@@ -48,7 +48,14 @@ pub async fn update_note(
 ) -> Result<Json<Note>, AppError> {
     let now = chrono::Utc::now().to_rfc3339();
     let title = extract_title(&req.content);
-    let search_text = extract_plain_text(&req.content);
+    let preview: String = extract_plain_text(&req.content)
+        .lines()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(200)
+        .collect();
     let version_cutoff = version_history_cutoff(&state, user_id).await?;
     let mut tx = state.db.inner().begin().await?;
 
@@ -69,11 +76,16 @@ pub async fn update_note(
             .bind(&id)
             .bind(user_id)
             .bind(&old.title)
-            .bind(&old.content)
+            .bind("")
             .bind(old.version)
             .bind(&old.updated_at)
             .execute(&mut *tx)
             .await?;
+        let version_id: i64 =
+            sqlx::query_scalar("SELECT currval(pg_get_serial_sequence('note_versions','id'))")
+                .fetch_one(&mut *tx)
+                .await?;
+        snapshot_note_blocks(&mut tx, user_id, &id, version_id).await?;
         if let Some(cutoff) = version_cutoff.as_deref() {
             sqlx::query(
                 "DELETE FROM note_versions
@@ -88,20 +100,34 @@ pub async fn update_note(
 
     let query = format!(
         "UPDATE notes
-         SET content=$3,title=$4,search_text=$5,updated_at=$6,version=version+1,updated_by=$2
+         SET content='',title=$3,search_text='',preview=$4,updated_at=$5,version=version+1,updated_by=$2,
+             yjs_state=NULL,yjs_state_version=0,yjs_bootstrap_at=NULL,yjs_projection_vector=NULL,
+             yjs_current_vector=NULL,yjs_snapshot_update_id=0,yjs_tail_count=0,yjs_tail_bytes=0
          WHERE id=$1 AND user_id=$2 AND is_deleted=false
          RETURNING {NOTE_COLUMNS}"
     );
     let note: Note = sqlx::query_as(&query)
         .bind(&id)
         .bind(user_id)
-        .bind(req.content)
         .bind(title)
-        .bind(search_text)
-        .bind(now)
+        .bind(&preview)
+        .bind(&now)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(AppError::NotFound)?;
+    store_note_document(&mut tx, user_id, &id, &req.content).await?;
+    sqlx::query("DELETE FROM yjs_updates WHERE user_id=$1 AND note_id=$2")
+        .bind(user_id)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM yjs_deliveries WHERE user_id=$1 AND note_id=$2")
+        .bind(user_id)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    let mut note = note;
+    note.content = req.content;
     append_change(
         &mut tx,
         user_id,
@@ -114,6 +140,76 @@ pub async fn update_note(
     tx.commit().await?;
     notify(&state, user_id, &id, "upsert");
     Ok(Json(note))
+}
+
+pub async fn patch_note(
+    State(state): State<Arc<AppState>>,
+    AuthUser(user_id): AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<PatchNoteRequest>,
+) -> Result<Json<NotePatchAck>, AppError> {
+    let mut tx = state.db.inner().begin().await?;
+    let existing_version: Option<i64> = sqlx::query_scalar(
+        "SELECT version FROM notes WHERE id=$1 AND user_id=$2 AND is_deleted=false FOR UPDATE",
+    )
+    .bind(&id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let existing_version = existing_version.ok_or(AppError::NotFound)?;
+    if existing_version != req.base_version {
+        return Err(AppError::Conflict(
+            "note changed since this edit was based".into(),
+        ));
+    }
+    patch_note_document(&mut tx, user_id, &id, &req.patches).await?;
+    let prefix = note_prefix(&mut tx, user_id, &id, 32 * 1024).await?;
+    let title = extract_title(&prefix);
+    let preview: String = extract_plain_text(&prefix)
+        .lines()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(200)
+        .collect();
+    let now = chrono::Utc::now().to_rfc3339();
+    let note: Note = sqlx::query_as(&format!(
+        "UPDATE notes SET content='',title=$3,search_text='',preview=$4,updated_at=$5,version=version+1,updated_by=$2,
+             yjs_state=NULL,yjs_state_version=0,yjs_bootstrap_at=NULL,yjs_projection_vector=NULL,
+             yjs_current_vector=NULL,yjs_snapshot_update_id=0,yjs_tail_count=0,yjs_tail_bytes=0
+         WHERE id=$1 AND user_id=$2 AND version=$6 AND is_deleted=false RETURNING {NOTE_COLUMNS}"
+    ))
+    .bind(&id).bind(user_id).bind(title).bind(&preview).bind(&now)
+    .bind(req.base_version).fetch_optional(&mut *tx).await?
+    .ok_or_else(|| AppError::Conflict("note changed while applying patch".into()))?;
+    sqlx::query("DELETE FROM yjs_updates WHERE user_id=$1 AND note_id=$2")
+        .bind(user_id)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM yjs_deliveries WHERE user_id=$1 AND note_id=$2")
+        .bind(user_id)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    append_change(
+        &mut tx,
+        user_id,
+        "note",
+        &id,
+        "upsert",
+        ChangePayload::Note(note.clone()),
+    )
+    .await?;
+    tx.commit().await?;
+    notify(&state, user_id, &id, "upsert");
+    Ok(Json(NotePatchAck {
+        version: note.version,
+        title: note.title,
+        preview,
+        updated_at: note.updated_at,
+    }))
 }
 
 pub async fn delete_note(

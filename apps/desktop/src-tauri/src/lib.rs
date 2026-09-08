@@ -166,7 +166,11 @@ pub fn run() {
             // would produce a duplicated path and make every asset request return 403.
             app.asset_protocol_scope()
                 .allow_directory(&attachments_dir, true)?;
-            app.manage(Arc::new(AppPaths { attachments_dir }));
+            let backups_dir = app_dir.join("backups");
+            app.manage(Arc::new(AppPaths {
+                attachments_dir,
+                backups_dir,
+            }));
             Ok(())
         })
         .build();
@@ -265,6 +269,7 @@ pub fn run() {
             commands::list_tags,
             commands::set_note_tags,
             commands::update_note,
+            commands::patch_note,
             commands::delete_note,
             commands::restore_note,
             commands::purge_note,
@@ -282,7 +287,9 @@ pub fn run() {
             commands::get_attachment_data_url,
             commands::get_attachment_preview,
             commands::cleanup_attachments,
+            commands::create_local_backup,
             commands::get_sync_config,
+            commands::get_cloud_collaboration_url,
             commands::set_sync_config,
             commands::test_webdav_connection,
             commands::test_cloud_connection,

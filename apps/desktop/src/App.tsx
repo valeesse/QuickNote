@@ -13,7 +13,7 @@ import { stripHtml } from "@ui/utils/html";
 import { clipboardItemToNoteContent } from "@ui/utils/clipboard";
 import { SyncSettingsPanel } from "@/components/settings/SyncSettingsPanel";
 import { useAppKeyboardShortcuts } from "@/hooks/useAppKeyboardShortcuts";
-import type { AppView, ShortcutConfig, ShortcutConfigInput } from "@/types";
+import type { AppView, BackupReport, ShortcutConfig, ShortcutConfigInput } from "@/types";
 
 const NoteEditor = React.lazy(() => import("@/components/NoteEditor").then((m) => ({ default: m.NoteEditor })));
 
@@ -24,7 +24,8 @@ export default function App() {
     updateNote, deleteNote, togglePin, updateNoteTags, reorderNotes, loadNotes,
     loadDeletedNotes, restoreNote, undoDelete, purgeNote, purgeAllNotes, loadVersions,
     restoreVersion, toggleVersionPin, deleteVersion, clearVersions, saveAttachment,
-    resolveAttachment, flushAllDrafts, refreshAfterSync,
+    resolveAttachment, flushAllDrafts, refreshAfterSync, onPatchSaved, onDocumentMounted,
+    importDocument, editorEpoch,
   } = useNotes();
   const clipboard = useClipboard();
   const resolveClipboardAttachment = useCallback(async (id: string) =>
@@ -207,9 +208,10 @@ export default function App() {
           <Suspense fallback={<EditorSkeleton showStatusBar />}>
           {activeNote ? (
                 <NoteEditor
-                  key={activeNote.id}
+                  key={`${activeNote.id}:${editorEpoch}`}
                   note={activeNote}
               onUpdate={updateNote}
+              onImportFile={importDocument}
               onSaveAttachment={saveAttachment}
               onResolveAttachment={resolveAttachment}
               onOpenHistory={handleOpenHistory}
@@ -218,6 +220,8 @@ export default function App() {
               saveStatus={saveStatus}
               errorMessage={errorMessage}
               isSyncing={sync.status === "syncing"}
+              onPatchSaved={onPatchSaved}
+              onDocumentMounted={onDocumentMounted}
             />
           ) : (
             <EmptyState
@@ -300,6 +304,7 @@ export default function App() {
           onGetWebdavStorageStatus={sync.getWebdavStorageStatus}
           onRunWebdavGc={sync.runWebdavGc}
           onSaveShortcuts={saveShortcuts}
+          onCreateBackup={() => invoke<BackupReport>("create_local_backup")}
         />
       )}
     </div>

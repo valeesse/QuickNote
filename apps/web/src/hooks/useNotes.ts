@@ -1,6 +1,9 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { notesApi } from "@/api/client";
 import type { Note, NoteSummary, NoteVersion, SaveStatus, TagSummary } from "@/types";
+import type { NotePatchAck } from "@contracts";
+import { streamMarkdownDocument } from "@ui/incremental/documentImport";
+import { cacheNote, cacheSummaries, cacheTags, cachedNote, cachedSummaries, cachedTags } from "@/offline/noteReplica";
 
 export function useNotes() {
   const [notes, setNotes] = useState<NoteSummary[]>([]);
@@ -10,8 +13,22 @@ export function useNotes() {
   const [tags, setTags] = useState<TagSummary[]>([]);
   const [selectedTag, setSelectedTagState] = useState<string | null>(null);
   const [versions, setVersions] = useState<NoteVersion[]>([]);
-  const saveStatus: SaveStatus = "idle";
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [editorEpoch, setEditorEpoch] = useState(0);
+  const onPatchSaved = useCallback((id: string, ack: NotePatchAck) => {
+    setActiveNote((current) => current?.id === id
+      ? { ...current, version: ack.version, title: ack.title, updated_at: ack.updated_at }
+      : current);
+    setNotes((current) => current.map((note) => note.id === id
+      ? { ...note, title: ack.title, preview: ack.preview, updated_at: ack.updated_at }
+      : note));
+  }, []);
+  const onDocumentMounted = useCallback((id: string) => {
+    setActiveNote((current) => current?.id === id && current.content
+      ? { ...current, content: "" }
+      : current);
+  }, []);
   const [searchQuery, setSearchQuery] = useState("");
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
@@ -35,7 +52,10 @@ export function useNotes() {
     if (currentId && results.some((note) => note.id === currentId)) return;
 
     const nextId = results[0]?.id;
-    const note = nextId ? await notesApi.get(nextId) : null;
+    const note = nextId ? await notesApi.get(nextId).then((value) => {
+      void cacheNote(value);
+      return value;
+    }).catch(() => cachedNote(nextId)) : null;
     if (requestId !== loadRequestRef.current) return;
     activeNoteIdRef.current = note?.id ?? null;
     setActiveNote(note);
@@ -51,19 +71,35 @@ export function useNotes() {
         if (requestId === loadRequestRef.current) {
           setNotes(results);
           setNextCursor(null);
+          void cacheSummaries(results);
         }
       } else {
         const page = await notesApi.page(null, selectedTag);
         if (requestId === loadRequestRef.current) {
           setNotes(page.items);
           setNextCursor(page.next_cursor);
+          void cacheSummaries(page.items);
           if (selectedTag) await alignActiveNoteWithTag(page.items, requestId);
         }
       }
       const tagResults = await notesApi.tags();
-      if (requestId === loadRequestRef.current) setTags(tagResults);
+      if (requestId === loadRequestRef.current) {
+        setTags(tagResults);
+        void cacheTags(tagResults);
+      }
     } catch (error) {
-      if (requestId === loadRequestRef.current) setErrorMessage(messageOf(error));
+      if (requestId === loadRequestRef.current) {
+        const [offlineNotes, offlineTags] = await Promise.all([cachedSummaries(), cachedTags()]);
+        const filtered = searchQuery.trim()
+          ? offlineNotes.filter((note) => `${note.title} ${note.preview}`.toLowerCase().includes(searchQuery.trim().toLowerCase()))
+          : selectedTag
+            ? offlineNotes.filter((note) => note.tags?.includes(selectedTag))
+            : offlineNotes;
+        setNotes(filtered);
+        setTags(offlineTags);
+        setNextCursor(null);
+        setErrorMessage(offlineNotes.length ? "当前离线，显示本机副本。" : messageOf(error));
+      }
     } finally {
       if (requestId === loadRequestRef.current) setIsLoading(false);
     }
@@ -120,12 +156,63 @@ export function useNotes() {
     if (id === activeNoteIdRef.current) return;
     try {
       const note = await notesApi.get(id);
+      void cacheNote(note);
       activeNoteIdRef.current = note.id;
       setActiveNote(note);
-    } catch (error) { setErrorMessage(messageOf(error)); }
+    } catch (error) {
+      const note = await cachedNote(id);
+      if (note) {
+        activeNoteIdRef.current = note.id;
+        setActiveNote(note);
+        setErrorMessage("当前离线，显示本机副本；编辑会在恢复联网后同步。");
+      } else setErrorMessage(messageOf(error));
+    }
   }, []);
 
-  const updateNote = useCallback((_id: string, _content: string) => {}, []);
+  const updateNote = useCallback(async (id: string, content: string) => {
+    try {
+      setSaveStatus("saving");
+      const updated = await notesApi.update(id, content);
+      void cacheNote(updated);
+      setActiveNote((current) => current?.id === id ? updated : current);
+      setNotes((current) => current.map((note) => note.id === id ? {
+        ...note,
+        title: updated.title,
+        preview: content.slice(0, 200),
+        updated_at: updated.updated_at,
+      } : note));
+      setErrorMessage(null);
+      setSaveStatus("saved");
+    } catch (error) {
+      setErrorMessage(messageOf(error));
+      setSaveStatus("error");
+    }
+  }, []);
+
+  const importDocument = useCallback(async (id: string, _baseVersion: number, file: File) => {
+    try {
+      setSaveStatus("saving");
+      setErrorMessage(null);
+      // The server captures the current version at session start. The optional
+      // editor version can be stale after collaborative projections, so it is
+      // deliberately not used as the import precondition.
+      const session = await notesApi.startImport(id);
+      const manifest = await streamMarkdownDocument(file, (block) =>
+        notesApi.uploadImportBlock(id, session.id, block.hash, block.bytes));
+      await notesApi.commitImport(id, session.id, manifest);
+      const imported = await notesApi.get(id);
+      void cacheNote(imported);
+      activeNoteIdRef.current = imported.id;
+      setActiveNote(imported);
+      setEditorEpoch((current) => current + 1);
+      setSaveStatus("saved");
+      await loadNotes();
+    } catch (error) {
+      setErrorMessage(messageOf(error));
+      setSaveStatus("error");
+      throw error;
+    }
+  }, [loadNotes]);
 
   const deleteNote = useCallback(async (id: string) => {
     try {
@@ -281,6 +368,8 @@ export function useNotes() {
     createNote,
     selectNote,
     updateNote,
+    importDocument,
+    editorEpoch,
     deleteNote,
     togglePin,
     updateNoteTags,
@@ -299,6 +388,8 @@ export function useNotes() {
     loadMoreNotes,
     hasMoreNotes: nextCursor !== null,
     isLoadingMoreNotes: isLoadingMore,
+    onPatchSaved,
+    onDocumentMounted,
   };
 }
 function messageOf(error: unknown): string { return error instanceof Error ? error.message : String(error); }

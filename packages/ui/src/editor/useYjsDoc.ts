@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IndexeddbPersistence } from "y-indexeddb";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import * as Y from "yjs";
+import type { TextPatch } from "@contracts";
 import { base64ToBytes, bytesToBase64, encodeStateVector, encodeUpdateFrame, isEmptyUpdate, type ServerControl } from "./yjsProtocol";
 
 const remoteOrigin = Symbol("quicknote-remote-yjs-update");
@@ -16,7 +17,8 @@ export interface YjsDocState {
   shouldBootstrap: boolean;
   connection: Connection;
   delivery: Delivery;
-  sendProjection: (html: string) => void;
+  sendMarkdownProjection: (markdown: string) => void;
+  sendMarkdownPatches: (patches: TextPatch[], baseStateVector: string, fallback: () => string) => void;
 }
 
 export function useYjsDoc({
@@ -38,8 +40,10 @@ export function useYjsDoc({
   const readyRef = useRef(false);
   const connectionRef = useRef<Connection>(websocketUrl ? "connecting" : "local");
   const pendingUpdatesRef = useRef(new Set<string>());
-  const projectionRef = useRef({ html: "", dirty: false, pendingId: "", revision: 0, pendingRevision: 0 });
+  const projectionRef = useRef({ markdown: "", dirty: false, pendingId: "", revision: 0, pendingRevision: 0 });
   const projectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const patchFallbacksRef = useRef(new Map<string, () => string>());
+  const offlineFallbackRef = useRef<(() => string) | null>(null);
   const [isReady, setReady] = useState(false);
   const [shouldBootstrap, setShouldBootstrap] = useState(!state?.length);
   const [connection, setConnection] = useState<Connection>(websocketUrl ? "connecting" : "local");
@@ -50,7 +54,7 @@ export function useYjsDoc({
     if (connectionRef.current === "connecting") return setDelivery("saving");
     const projection = projectionRef.current;
     setDelivery(
-      pendingUpdatesRef.current.size || projection.dirty || projection.pendingId ? "saving" : "saved",
+      pendingUpdatesRef.current.size || patchFallbacksRef.current.size || projection.dirty || projection.pendingId ? "saving" : "saved",
     );
   }, []);
 
@@ -95,7 +99,7 @@ export function useYjsDoc({
       projection.pendingId = projectionId;
       projection.pendingRevision = projection.revision;
       socket.send(JSON.stringify({
-        type: "projection", projection_id: projectionId, html: projection.html,
+        type: "projection", projection_id: projectionId, markdown: projection.markdown,
         state_vector: encodeStateVector(doc),
       }));
       setDelivery("saving");
@@ -116,14 +120,27 @@ export function useYjsDoc({
         pendingUpdatesRef.current.delete(control.update_id);
         updateDelivery();
       } else if (control.type === "projection_ack") {
+        patchFallbacksRef.current.delete(control.projection_id);
         if (projectionRef.current.pendingId === control.projection_id) {
           projectionRef.current.pendingId = "";
           projectionRef.current.dirty =
             projectionRef.current.pendingRevision !== projectionRef.current.revision;
           if (projectionRef.current.dirty) scheduleProjection();
         }
+        if (!patchFallbacksRef.current.size && !projectionRef.current.dirty && !projectionRef.current.pendingId) {
+          clearProjectionDirty(noteId);
+        }
         updateDelivery();
       } else if (control.type === "projection_rejected") {
+        const fallback = patchFallbacksRef.current.get(control.projection_id);
+        if (fallback) {
+          patchFallbacksRef.current.delete(control.projection_id);
+          const projection = projectionRef.current;
+          projection.markdown = fallback();
+          projection.dirty = true;
+          projection.revision += 1;
+          scheduleProjection(0);
+        }
         if (projectionRef.current.pendingId === control.projection_id) {
           projectionRef.current.pendingId = "";
           projectionRef.current.dirty = true;
@@ -170,6 +187,15 @@ export function useYjsDoc({
             setReady(true);
             }
             sendUpdate(socket, Y.encodeStateAsUpdate(doc, serverVector));
+            const offlineFallback = offlineFallbackRef.current;
+            if (offlineFallback) {
+              offlineFallbackRef.current = null;
+              const projection = projectionRef.current;
+              projection.markdown = offlineFallback();
+              projection.dirty = true;
+              projection.revision += 1;
+              scheduleProjection();
+            }
             if (projectionRef.current.dirty) scheduleProjection();
             updateDelivery();
           }
@@ -221,9 +247,10 @@ export function useYjsDoc({
 
   useEffect(() => () => doc.destroy(), [doc]);
 
-  const sendProjection = useCallback((html: string) => {
+  const sendMarkdownProjection = useCallback((markdown: string) => {
+    markProjectionDirty(noteId);
     const projection = projectionRef.current;
-    projection.html = html;
+    projection.markdown = markdown;
     projection.dirty = true;
     projection.revision += 1;
     setDelivery(socketRef.current?.readyState === WebSocket.OPEN ? "saving" : "retrying");
@@ -236,16 +263,56 @@ export function useYjsDoc({
       projection.pendingId = projectionId;
       projection.pendingRevision = projection.revision;
       socket.send(JSON.stringify({
-        type: "projection", projection_id: projectionId, html: projection.html,
+        type: "projection", projection_id: projectionId, markdown: projection.markdown,
         state_vector: encodeStateVector(doc),
       }));
     }, 700);
-  }, [doc]);
+  }, [doc, noteId]);
+
+  const sendMarkdownPatches = useCallback((
+    patches: TextPatch[],
+    baseStateVector: string,
+    fallback: () => string,
+  ) => {
+    if (!patches.length) return;
+    markProjectionDirty(noteId);
+    const socket = socketRef.current;
+    if (!readyRef.current || socket?.readyState !== WebSocket.OPEN) {
+      offlineFallbackRef.current = fallback;
+      setDelivery("retrying");
+      return;
+    }
+    const projectionId = crypto.randomUUID();
+    patchFallbacksRef.current.set(projectionId, fallback);
+    socket.send(JSON.stringify({
+      type: "projection_patch",
+      projection_id: projectionId,
+      patches,
+      base_state_vector: baseStateVector,
+      state_vector: encodeStateVector(doc),
+    }));
+    setDelivery("saving");
+  }, [doc, noteId]);
 
   return {
     doc, awareness, isCollaborative: Boolean(collaborative || websocketUrl || state?.length),
-    isReady, shouldBootstrap, connection, delivery, sendProjection,
+    isReady, shouldBootstrap, connection, delivery, sendMarkdownProjection, sendMarkdownPatches,
   };
+}
+
+const PROJECTION_DIRTY_PREFIX = "quicknote-collab-projection-dirty:";
+
+export function hasDirtyMarkdownProjection(noteId: string): boolean {
+  try { return localStorage.getItem(`${PROJECTION_DIRTY_PREFIX}${noteId}`) === "1"; }
+  catch { return false; }
+}
+
+function markProjectionDirty(noteId: string): void {
+  try { localStorage.setItem(`${PROJECTION_DIRTY_PREFIX}${noteId}`, "1"); } catch { /* best effort */ }
+}
+
+function clearProjectionDirty(noteId: string): void {
+  try { localStorage.removeItem(`${PROJECTION_DIRTY_PREFIX}${noteId}`); } catch { /* best effort */ }
 }
 
 function cursorColor(clientId: number): string {

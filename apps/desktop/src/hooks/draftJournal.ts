@@ -56,7 +56,14 @@ export function persistDraftJournal(drafts: Map<string, DraftState>): void {
     return;
   }
   const journal: DraftJournal = { schemaVersion: 1, drafts: entries };
-  window.localStorage.setItem(DRAFT_JOURNAL_KEY, JSON.stringify(journal));
+  const serialized = JSON.stringify(journal);
+  // Large documents are persisted by SQLite on the regular 500 ms flush. Avoid
+  // duplicating multi-megabyte Rope snapshots into localStorage's small quota.
+  if (serialized.length > 2 * 1024 * 1024) {
+    window.localStorage.removeItem(DRAFT_JOURNAL_KEY);
+    return;
+  }
+  window.localStorage.setItem(DRAFT_JOURNAL_KEY, serialized);
 }
 
 export function getErrorMessage(err: unknown): string {
@@ -77,6 +84,13 @@ export function createSummaryFromContent(content: string): { title: string; prev
 }
 
 function htmlToPlainText(content: string): string {
+  if (!/^\s*</.test(content)) {
+    return content
+      .replace(/^#{1,7}\s+/gm, "")
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, "[图片] $1")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/[*_~`>|]/g, " ");
+  }
   if (typeof DOMParser === "undefined") {
     return content.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
   }

@@ -1,28 +1,35 @@
-# Yjs 正文权威模型
+# Markdown / Yjs 权威模型
 
-## 权威边界
+## 双重表示，不是双重真源
 
-- `notes.yjs_state` 是正文的唯一权威状态。
-- `notes.content`、`title` 和 `search_text` 是从 Yjs 编辑器派生的读模型。
-- HTML 投影用于列表、搜索、历史、导出和旧客户端兼容，不用于覆盖已有 Yjs 文档。
-- 标签、固定、排序、删除和附件元数据仍使用版本向量同步。
+- 逻辑正文是 Markdown 字符序列。
+- 单人和持久化接口使用 Markdown 内容块及文本补丁表示该字符序列。
+- 协同会话使用 `Y.Text("markdown")` 表示同一字符序列；Yjs state 是并发历史，Markdown 是可读投影。
+- HTML 永远不是正文，也不能覆盖 Markdown 或 Yjs。
 
-## 初始化
+## 初始化与迁移
 
-旧便签第一次进入协同编辑器时，服务端通过 30 秒 bootstrap lease 指定唯一客户端把
-HTML 迁入空 Yjs 文档，避免多个客户端同时初始化导致内容重复。客户端必须先收到服务端
-Yjs 源和 bootstrap 控制消息，之后才能渲染或迁移 HTML。
+1. 没有 Yjs state 的旧便签以规范化后的 `notes.content` 初始化 `Y.Text("markdown")`。
+2. 服务端在首次协同连接时从内容块创建规范的 `Y.Text("markdown")`，再把一份 Yjs state 发给客户端，避免多个客户端重复播种大正文。
+3. 已有 Yjs state 时先合并服务端与 IndexedDB 状态，再从 `Y.Text` 更新 CodeMirror；正文帧上限为 64 MiB，超过上限必须改走分块导入接口。
+4. 旧 HTML 内容在边界处一次性转换为 Markdown；旧富文本 Yjs 根类型不复用，迁移后建立新的 Markdown Yjs state。
 
 ## 编辑与投影
 
-Yjs update 通过 WebSocket 立即发送；断线 update 在内存中排队，重连并合并服务端完整状态
-后补发。HTML 投影在客户端防抖生成，并通过同一 WebSocket 顺序发送。服务端只在对应便签
-已有 Yjs 状态时接受投影，同时更新标题、搜索文本、版本历史和同步 outbox。
+- CodeMirror 本地 transaction 转成一个 Yjs transaction。
+- 远端 Yjs delta 转成 CodeMirror changes，并用 origin 阻止回环。
+- Markdown 投影默认提交 UTF-16 文本小补丁，并携带补丁前后的 Yjs state vector；服务端同时校验当前 CRDT 向量与当前块投影向量。只有并发基线失配或离线恢复时才提交一次完整 Markdown 投影。
+- 标题、预览、搜索文本、历史版本和内容块都从 Markdown 投影生成。
 
-桌面本地模式在一次 SQLite 事务中保存完整 Yjs state、HTML 投影、版本和 outbox。WebDAV
-或云同步遇到并发 Yjs state 时执行 CRDT 合并；仅旧的非 Yjs 正文继续使用冲突副本策略。
+## 恢复顺序
 
-## 当前协同范围
+`服务端 Yjs state → IndexedDB 未发送 update → 本地补丁日志 → Markdown 投影校验`。
 
-协同面向同一账号下的多个 Web 或桌面实例，不包含团队权限、共享空间、计费和移动端。
-Web 实例使用实时 WebSocket；桌面本地实例通过本地持久化和同步 provider 合并状态。
+任一步骤都不能用较旧的投影覆盖较新的 CRDT 状态。无法确认因果关系时保留冲突副本，不静默丢弃内容。
+
+## WebDAV 边界
+
+- Yjs state 只属于实时云协同会话及其浏览器离线队列，不是 WebDAV 持久化格式。
+- WebDAV v4 对正文只保存内容寻址 Markdown 块、块顺序清单和 causal version；旧 v4 对象中的 Yjs 字段在读取时忽略。
+- 从 WebDAV 恢复的便签将 Yjs version 重置为 0。用户进入实时协同后，服务端从当前 Markdown 块创建新的 `Y.Text("markdown")`，不能把旧设备的 CRDT 快照合并到较新的 WebDAV 因果版本上。
+- WebDAV 并发编辑由版本向量判断；无法排序的两条分支保留确定性冲突副本。实时会话内部的字符级合并仍由 Yjs 完成。

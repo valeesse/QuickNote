@@ -499,6 +499,17 @@ async fn v4_head_acknowledgement_loss_is_idempotent() {
         .await
         .is_err());
     assert!(!db_a.list_pending_changes(1).unwrap().is_empty());
+    let (_, blocks) = db_a.document_sync_payload(&note.id).unwrap();
+    assert!(db_a
+        .filter_unannounced_document_blocks(
+            &format!(
+                "webdav-v4:{}:{}:{}",
+                cfg_a.endpoint, workspace.workspace_id, workspace.epoch
+            ),
+            blocks,
+        )
+        .unwrap()
+        .is_empty());
     assert_eq!(
         v4::push(&provider, &db_a, dir_a.path(), &cfg_a, &workspace)
             .await
@@ -517,6 +528,57 @@ async fn v4_head_acknowledgement_loss_is_idempotent() {
         db_b.get_note(&note.id).unwrap().unwrap().content,
         "<p>durable v4</p>"
     );
+}
+
+#[tokio::test]
+async fn v4_document_block_announcements_are_isolated_by_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::new(dir.path().to_path_buf()).unwrap();
+    let cfg = config("device-a");
+    let markdown = format!(
+        "# Workspace scoped blocks\n\n{}\n\n{}",
+        "alpha".repeat(20_000),
+        "beta".repeat(20_000)
+    );
+    let note = db.create_note(&markdown).unwrap();
+
+    let first_provider = MemoryProvider::default();
+    let first_workspace = v4::ensure_workspace(&first_provider, &cfg.device_id)
+        .await
+        .unwrap();
+    v4::push(&first_provider, &db, dir.path(), &cfg, &first_workspace)
+        .await
+        .unwrap();
+
+    // A newly initialized remote at the same endpoint has a different
+    // workspace ID. Its empty block store must not inherit the first remote's
+    // local announcement cache.
+    db.update_note(&note.id, &markdown).unwrap();
+    let second_provider = MemoryProvider::default();
+    let second_workspace = v4::ensure_workspace(&second_provider, &cfg.device_id)
+        .await
+        .unwrap();
+    assert_ne!(first_workspace.workspace_id, second_workspace.workspace_id);
+    v4::push(&second_provider, &db, dir.path(), &cfg, &second_workspace)
+        .await
+        .unwrap();
+
+    let expected = db
+        .document_sync_payload(&note.id)
+        .unwrap()
+        .1
+        .into_iter()
+        .map(|block| block.hash)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    let uploaded = second_provider
+        .objects
+        .lock()
+        .unwrap()
+        .keys()
+        .filter(|path| path.starts_with("v4/document-blocks/"))
+        .count();
+    assert_eq!(uploaded, expected);
 }
 
 #[tokio::test]
@@ -555,7 +617,7 @@ async fn v4_new_device_restores_from_current_roots_without_history() {
 }
 
 #[tokio::test]
-async fn v4_preserves_binary_yjs_state_as_base64() {
+async fn v4_rebuilds_live_yjs_state_from_markdown_blocks() {
     let dir_a = tempfile::tempdir().unwrap();
     let dir_b = tempfile::tempdir().unwrap();
     let db_a = Database::new(dir_a.path().to_path_buf()).unwrap();
@@ -566,9 +628,12 @@ async fn v4_preserves_binary_yjs_state_as_base64() {
     let workspace = v4::ensure_workspace(&provider, &cfg_a.device_id)
         .await
         .unwrap();
-    let note = db_a.create_note("<p>binary</p>").unwrap();
-    let yjs = vec![0, 1, 2, 127, 128, 254, 255];
-    db_a.update_note_with_yjs(&note.id, "<p>binary</p>", Some(&yjs))
+    let markdown = "# WebDAV\n\nMarkdown remains authoritative";
+    let note = db_a.create_note(markdown).unwrap();
+    // Larger than the removed 20 MiB limit: WebDAV must not duplicate or
+    // reject this live-collaboration cache.
+    let yjs = vec![7; 21 * 1024 * 1024];
+    db_a.update_note_with_yjs(&note.id, markdown, Some(&yjs))
         .unwrap();
 
     v4::push(&provider, &db_a, dir_a.path(), &cfg_a, &workspace)
@@ -577,10 +642,170 @@ async fn v4_preserves_binary_yjs_state_as_base64() {
     v4::pull(&provider, &db_b, dir_b.path(), &cfg_b, &workspace)
         .await
         .unwrap();
+    let restored = db_b.get_note(&note.id).unwrap().unwrap();
+    assert_eq!(restored.content, markdown);
+    assert_eq!(restored.yjs_state, None);
+    assert_eq!(restored.yjs_state_version, 0);
+}
+
+#[tokio::test]
+async fn v4_45_mib_markdown_syncs_once_then_uploads_only_the_edited_block() {
+    use std::time::Instant;
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let db_a = Database::new(dir_a.path().to_path_buf()).unwrap();
+    let db_b = Database::new(dir_b.path().to_path_buf()).unwrap();
+    let provider = MemoryProvider::default();
+    let cfg_a = config("device-a");
+    let cfg_b = config("device-b");
+    let workspace = v4::ensure_workspace(&provider, &cfg_a.device_id)
+        .await
+        .unwrap();
+    let target = 45 * 1024 * 1024;
+    let mut markdown = String::with_capacity(target);
+    markdown.push_str("# 45 MiB WebDAV\n");
+    let mut index = 0usize;
+    while markdown.len() < target {
+        let header = format!("\nblock-{index:06}:");
+        markdown.push_str(&header[..header.len().min(target - markdown.len())]);
+        let fill = (60 * 1024).min(target - markdown.len());
+        markdown.extend(std::iter::repeat_n(
+            char::from(b'a' + (index % 26) as u8),
+            fill,
+        ));
+        index += 1;
+    }
+    let note = db_a.create_note(&markdown).unwrap();
+
+    let started = Instant::now();
+    v4::push(&provider, &db_a, dir_a.path(), &cfg_a, &workspace)
+        .await
+        .unwrap();
+    let initial_push = started.elapsed();
+    let (initial_blocks, initial_bytes) = {
+        let objects = provider.objects.lock().unwrap();
+        let blocks = objects
+            .iter()
+            .filter(|(path, _)| path.starts_with("v4/document-blocks/"));
+        (
+            blocks.clone().count(),
+            blocks.map(|(_, body)| body.len()).sum::<usize>(),
+        )
+    };
+    assert!(initial_blocks > 700);
+    assert_eq!(initial_bytes, target);
+
+    // Establish the receiver's shard snapshot and local block cache before the
+    // small edit. The next pull must be delta-shaped, not another full import.
+    let started = Instant::now();
+    v4::pull(&provider, &db_b, dir_b.path(), &cfg_b, &workspace)
+        .await
+        .unwrap();
+    let initial_pull = started.elapsed();
     assert_eq!(
-        db_b.get_note(&note.id).unwrap().unwrap().yjs_state,
-        Some(yjs)
+        db_b.get_note(&note.id).unwrap().unwrap().content.len(),
+        target
     );
+    provider.reset_metrics();
+
+    db_a.patch_note(
+        &note.id,
+        note.version,
+        &[(
+            markdown.encode_utf16().count(),
+            markdown.encode_utf16().count(),
+            "Z".into(),
+        )],
+    )
+    .unwrap()
+    .unwrap();
+    let started = Instant::now();
+    v4::push(&provider, &db_a, dir_a.path(), &cfg_a, &workspace)
+        .await
+        .unwrap();
+    let delta_push = started.elapsed();
+    let (edited_blocks, edited_bytes) = {
+        let objects = provider.objects.lock().unwrap();
+        let blocks = objects
+            .iter()
+            .filter(|(path, _)| path.starts_with("v4/document-blocks/"));
+        (
+            blocks.clone().count(),
+            blocks.map(|(_, body)| body.len()).sum::<usize>(),
+        )
+    };
+    assert_eq!(edited_blocks, initial_blocks + 1);
+    assert!(edited_bytes - initial_bytes <= 64 * 1024 + 1);
+
+    let started = Instant::now();
+    v4::pull(&provider, &db_b, dir_b.path(), &cfg_b, &workspace)
+        .await
+        .unwrap();
+    let delta_pull = started.elapsed();
+    let (get_paths, _) = provider.requested_paths();
+    let block_gets = get_paths
+        .iter()
+        .filter(|path| path.starts_with("v4/document-blocks/"))
+        .count();
+    let object_gets = get_paths
+        .iter()
+        .filter(|path| path.starts_with("v4/objects/"))
+        .count();
+    assert_eq!(block_gets, 1, "small edit must fetch exactly one new block");
+    assert_eq!(object_gets, 1, "unchanged entities must not be reloaded");
+    assert!(
+        delta_push.as_secs_f32() < 5.0,
+        "delta push took {delta_push:?}"
+    );
+    assert!(
+        delta_pull.as_secs_f32() < 5.0,
+        "delta pull took {delta_pull:?}"
+    );
+    eprintln!(
+        "webdav-45mib initial_push={initial_push:?} initial_pull={initial_pull:?} delta_push={delta_push:?} delta_pull={delta_pull:?} initial_blocks={initial_blocks} delta_block_gets={block_gets}"
+    );
+    let restored = db_b.get_note(&note.id).unwrap().unwrap();
+    assert_eq!(restored.content.len(), target + 1);
+    assert!(restored.content.ends_with('Z'));
+}
+
+#[tokio::test]
+async fn incremental_gc_has_a_fixed_prefix_and_delete_budget() {
+    let provider = MemoryProvider::default();
+    let workspace = v4::ensure_workspace(&provider, "device-a").await.unwrap();
+    for index in 0..400 {
+        provider
+            .put(
+                &format!("v4/objects/00/garbage-{index:04}.json.gz"),
+                vec![index as u8],
+                "application/gzip",
+            )
+            .await
+            .unwrap();
+    }
+
+    let (first_deleted, _) = v4::run_gc_slice(&provider, &workspace, 0, 1, 256, 0)
+        .await
+        .unwrap();
+    assert_eq!(first_deleted, 0, "first observation only marks candidates");
+    provider.reset_metrics();
+    let (second_deleted, next) = v4::run_gc_slice(&provider, &workspace, 0, 1, 256, 0)
+        .await
+        .unwrap();
+    assert_eq!(second_deleted, 256);
+    assert_eq!(next, 1);
+    let remaining = provider
+        .objects
+        .lock()
+        .unwrap()
+        .keys()
+        .filter(|path| path.starts_with("v4/objects/00/"))
+        .count();
+    assert_eq!(remaining, 144);
+    let (_, list_paths) = provider.requested_paths();
+    assert!(!list_paths
+        .iter()
+        .any(|path| { path.starts_with("v4/objects/") && path != "v4/objects/00" }));
 }
 
 #[tokio::test]

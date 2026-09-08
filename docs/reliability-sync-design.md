@@ -6,12 +6,12 @@
 2. 每个便签的保存请求严格串行，旧 revision 完成后不得覆盖新 revision 的 UI。
 3. 切换、删除、窗口关闭和同步前必须 flush；失败时保留 draft 并阻止关闭。
 4. SQLite 在同一事务中更新正文、版本快照和 `sync_changes` outbox。
-5. 同步只消费已落盘数据，不直接读取 TipTap 临时状态。
+5. 同步只消费已落盘 Markdown，不直接读取 CodeMirror 临时状态。
 
 ## 附件协议
 
 - 数据库正文只保存 `attachment://{sha256}`。
-- TipTap 显示时把逻辑 ID 解析为当前设备的 asset URL。
+- 阅读视图显示时把逻辑 ID 解析为当前设备的 asset URL。
 - 附件表保存 SHA-256 ID、相对路径、MIME、大小和创建时间。
 - WebDAV v4 对小附件使用 `v4/attachments/{prefix}/{sha256}.bin`；超过 4 MiB 时写入 `v4/attachment-manifests/` 和 1 MiB 内容寻址块 `v4/attachment-chunks/`，支持幂等重试并对相同块去重。
 - 清理时同时扫描当前便签和历史版本，避免删除仍被历史引用的文件。
@@ -39,13 +39,15 @@ Merkle 状态：
 - `v4/heads/{device_id}.json`：每个设备独占写入的提交指针。
 - `v4/roots/{prefix}/{hash}.json.gz`：指向256个实体 shard 的不可变 root。
 - `v4/shards/{prefix}/{hash}.json.gz`：实体 key 到当前对象 hash 的索引。
-- `v4/objects/{prefix}/{hash}.json.gz`：完整当前实体；Yjs 二进制使用 Base64 而非 JSON 数字数组。
+- `v4/objects/{prefix}/{hash}.json.gz`：当前实体元数据、Markdown 块清单和因果版本；不携带 Yjs snapshot。
+- `v4/document-blocks/{prefix}/{sha256}.txt`：约 64 KiB 的 UTF-8 Markdown 内容寻址块；单点编辑通常只产生一个新块。
 - `v4/attachments/{prefix}/{sha256}.bin`：小型内容寻址附件。
 - `v4/attachment-manifests/` 与 `v4/attachment-chunks/`：大附件清单和 1 MiB 内容寻址块。
 - `v4/gc/candidates/`：两阶段垃圾回收标记。
 
 ```text
-head -> root -> shard -> entity object -> attachment
+head -> root -> shard -> entity object -> Markdown manifest -> document blocks
+                                    `----> attachment manifest -> attachment chunks
 ```
 
 同步按“推送本地、拉取远端、发布合并结果”执行。本地未同步修改参与因果冲突判断；
@@ -54,6 +56,12 @@ head -> root -> shard -> entity object -> attachment
 首次连接 v4 workspace 时执行 bootstrap。新设备只需读取当前 heads/roots，不需要任何历史
 generation。未被当前 head 引用的对象先标记，至少7天后再次确认仍不可达才删除；上传中断
 产生的孤儿不会被当场误删。自动 GC 每24小时最多运行一次，设置页也可手动触发安全扫描。
+
+WebDAV 上传以 8 个正文块为一个并发确认批次。块一旦成功写入即在本地记录为远端已知，后续
+重试不再重复发送已经完成的批次；head 始终最后提交，因此接收设备看不到半成品。确认缓存
+按 `endpoint + workspace_id + epoch` 隔离，远端重建或切换工作区时不会错误复用旧块状态。
+WebDAV 只负责异步 Markdown 同步；Yjs update 只走实时协同服务，避免大正文的双份存储和
+全量 CRDT 快照上传。
 
 ## CouchDB 扩展
 
@@ -74,7 +82,7 @@ generation。未被当前 head 引用的对象先标记，至少7天后再次确
 | 切换、删除、隐藏、关闭、同步前 flush | 已完成 | 保存失败会中止切换/删除/同步；Tauri 关闭请求会被阻止。 |
 | 正文、版本快照、outbox 原子提交 | 已完成 | SQLite 事务覆盖创建、编辑、删除、恢复、固定和版本恢复。 |
 | 内容寻址附件 | 已完成 | 使用 SHA-256 ID；同步拉取会校验路径、大小和内容哈希后原子落盘。 |
-| WebDAV 有界同步 | 已完成 | v4 内容寻址 root/shard、endpoint/workspace/epoch 隔离 cursor、首次 bootstrap、gzip、幂等提交。 |
+| WebDAV 有界同步 | 已完成 | v4 内容寻址 root/shard/Markdown blocks、endpoint/workspace/epoch 隔离 cursor 与块确认、批次续传、首次 bootstrap、gzip、幂等提交。 |
 | 冲突副本 | 已完成 | 远端更新/删除遇到本地未推送内容时保留本地冲突副本。 |
 | 同步编辑边界与 UI 一致性 | 已完成 | 同步期间锁定编辑；完成后同时刷新列表与当前编辑器，远端删除会关闭当前便签。 |
 | 协议与并发防护 | 已完成 | 校验 schema/device/sequence/entity，后端串行化同步任务。 |

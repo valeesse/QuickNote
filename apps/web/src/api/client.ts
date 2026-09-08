@@ -1,4 +1,5 @@
 import type { AuthResponse } from "@/types";
+import type { DocumentImportManifest } from "@ui/incremental/documentImport";
 
 const USER_KEY = "quicknote-user";
 const AUTH_EXPIRED_EVENT = "quicknote-auth-expired";
@@ -153,6 +154,31 @@ export const notesApi = {
       method: "PUT",
       body: JSON.stringify({ content }),
     }),
+  patch: (id: string, baseVersion: number, patches: import("@contracts").TextPatch[]) =>
+    apiFetch<import("@contracts").NotePatchAck>(`/api/notes/${id}/patches`, {
+      method: "PUT",
+      body: JSON.stringify({ base_version: baseVersion, patches }),
+    }),
+  startImport: (id: string, baseVersion?: number) =>
+    apiFetch<{ id: string }>(`/api/notes/${id}/imports`, {
+      method: "POST",
+      body: JSON.stringify(baseVersion === undefined ? {} : { base_version: baseVersion }),
+    }),
+  uploadImportBlock: async (noteId: string, importId: string, hash: string, bytes: Uint8Array) => {
+    await authenticatedFetch(
+      `/api/notes/${noteId}/imports/${importId}/blocks/${hash}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+        body: bytes as BodyInit,
+      },
+    );
+  },
+  commitImport: (noteId: string, importId: string, manifest: DocumentImportManifest) =>
+    apiFetch<import("@contracts").NotePatchAck>(
+      `/api/notes/${noteId}/imports/${importId}/commit`,
+      { method: "POST", body: JSON.stringify({ manifest }) },
+    ),
   delete: (id: string) =>
     apiFetch<boolean>(`/api/notes/${id}`, { method: "DELETE" }),
   restore: (id: string) =>

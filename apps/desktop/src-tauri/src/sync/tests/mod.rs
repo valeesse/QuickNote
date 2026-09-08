@@ -12,6 +12,8 @@ struct MemoryProvider {
     fail_next_gets: AtomicUsize,
     fail_put_path_once: StdMutex<Option<String>>,
     delay_ms: AtomicU64,
+    get_paths: StdMutex<Vec<String>>,
+    list_paths: StdMutex<Vec<String>>,
 }
 
 impl MemoryProvider {
@@ -33,6 +35,18 @@ impl MemoryProvider {
 
     fn set_delay_ms(&self, delay_ms: u64) {
         self.delay_ms.store(delay_ms, Ordering::SeqCst);
+    }
+
+    fn reset_metrics(&self) {
+        self.get_paths.lock().unwrap().clear();
+        self.list_paths.lock().unwrap().clear();
+    }
+
+    fn requested_paths(&self) -> (Vec<String>, Vec<String>) {
+        (
+            self.get_paths.lock().unwrap().clone(),
+            self.list_paths.lock().unwrap().clone(),
+        )
     }
 
     async fn delay(&self) {
@@ -58,6 +72,7 @@ impl SyncProvider for MemoryProvider {
     }
 
     async fn list(&self, path: &str) -> Result<Vec<String>, String> {
+        self.list_paths.lock().unwrap().push(path.to_string());
         self.delay().await;
         if consume_failure(&self.fail_next_lists) {
             return Err("injected transient list failure".to_string());
@@ -76,6 +91,7 @@ impl SyncProvider for MemoryProvider {
     }
 
     async fn get(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        self.get_paths.lock().unwrap().push(path.to_string());
         self.delay().await;
         if consume_failure(&self.fail_next_gets) {
             return Err("injected transient get failure".to_string());
@@ -97,6 +113,7 @@ impl SyncProvider for MemoryProvider {
             || path.starts_with("v4/attachments/")
             || path.starts_with("v4/attachment-manifests/")
             || path.starts_with("v4/attachment-chunks/")
+            || path.starts_with("v4/document-blocks/")
             || path.starts_with("v4/gc/candidates/");
         if immutable {
             if let Some(existing) = objects.get(path) {
@@ -137,6 +154,7 @@ fn config(device_id: &str) -> SyncConfig {
         cloud_email: String::new(),
         cloud_cursor_seq: 0,
         cloud_token_created_at: 0,
+        cloud_authority_scope: String::new(),
         password_salt: None,
         webdav_password_encrypted: None,
         cloud_password_encrypted: None,

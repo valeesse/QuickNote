@@ -118,6 +118,7 @@ impl Database {
         Ok(notes
             .into_iter()
             .map(|mut note| {
+                note.content = load_note_document(&conn, &note.id).unwrap_or(note.content);
                 note.tags = tags_for_note(&conn, &note.id).unwrap_or_default();
                 note
             })

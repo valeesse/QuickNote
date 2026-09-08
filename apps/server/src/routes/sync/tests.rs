@@ -33,6 +33,8 @@ fn envelope() -> SyncEnvelope {
         clipboard: None,
         tag: None,
         note_tag: None,
+        document_manifest: None,
+        document_blocks: Vec::new(),
     }
 }
 

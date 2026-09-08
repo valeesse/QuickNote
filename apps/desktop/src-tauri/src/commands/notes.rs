@@ -48,6 +48,44 @@ pub fn update_note(
         .map_err(|e| e.to_string())
 }
 
+#[derive(serde::Deserialize)]
+pub struct TextPatch {
+    from: usize,
+    to: usize,
+    insert: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct NotePatchAck {
+    version: i64,
+    title: String,
+    preview: String,
+    updated_at: String,
+}
+
+#[tauri::command]
+pub fn patch_note(
+    db: State<'_, DatabaseState>,
+    id: String,
+    base_version: i64,
+    patches: Vec<TextPatch>,
+) -> Result<Option<NotePatchAck>, String> {
+    let patches = patches
+        .into_iter()
+        .map(|patch| (patch.from, patch.to, patch.insert))
+        .collect::<Vec<_>>();
+    db.patch_note(&id, base_version, &patches)
+        .map(|metadata| {
+            metadata.map(|metadata| NotePatchAck {
+                version: metadata.version,
+                title: metadata.title,
+                preview: metadata.preview,
+                updated_at: metadata.updated_at,
+            })
+        })
+        .map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 pub fn delete_note(db: State<'_, DatabaseState>, id: String) -> Result<bool, String> {
     db.delete_note(&id).map_err(|e| e.to_string())

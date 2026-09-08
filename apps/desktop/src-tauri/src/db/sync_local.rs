@@ -77,6 +77,17 @@ impl Database {
         )
     }
 
+    pub fn local_sync_inventory_count(&self) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM notes)
+                  + (SELECT COUNT(*) FROM attachments)
+                  + (SELECT COUNT(*) FROM clipboard_items)",
+            [],
+            |row| row.get(0),
+        )
+    }
+
     pub fn ensure_sync_bootstrap(&self, scope: &str) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let exists: bool = conn.query_row(
@@ -93,18 +104,24 @@ impl Database {
         tx.execute(
             "INSERT INTO sync_changes(entity_type, entity_id, operation, changed_at, synced)
              SELECT 'note', id, CASE WHEN is_deleted = 1 THEN 'delete' ELSE 'upsert' END, ?1, 0
-             FROM notes",
+             FROM notes n WHERE NOT EXISTS(
+                 SELECT 1 FROM sync_changes s
+                 WHERE s.synced=0 AND s.entity_type='note' AND s.entity_id=n.id)",
             params![now],
         )?;
         tx.execute(
             "INSERT INTO sync_changes(entity_type, entity_id, operation, changed_at, synced)
-             SELECT 'attachment', id, 'upsert', ?1, 0 FROM attachments",
+             SELECT 'attachment', id, 'upsert', ?1, 0 FROM attachments a WHERE NOT EXISTS(
+                 SELECT 1 FROM sync_changes s
+                 WHERE s.synced=0 AND s.entity_type='attachment' AND s.entity_id=a.id)",
             params![now],
         )?;
         tx.execute(
             "INSERT INTO sync_changes(entity_type, entity_id, operation, changed_at, synced)
              SELECT 'clipboard', id, CASE WHEN is_deleted = 1 THEN 'delete' ELSE 'upsert' END, ?1, 0
-             FROM clipboard_items",
+             FROM clipboard_items c WHERE NOT EXISTS(
+                 SELECT 1 FROM sync_changes s
+                 WHERE s.synced=0 AND s.entity_type='clipboard' AND s.entity_id=c.id)",
             params![now],
         )?;
         tx.execute(

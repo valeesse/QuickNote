@@ -1,8 +1,8 @@
 use crate::error::AppError;
 use crate::middleware::AuthUser;
 use crate::models::{
-    CreateNoteRequest, Note, NoteSummary, NoteVersion, ReorderNotesRequest, TagSummary,
-    UpdateNoteRequest, UpdateNoteTagsRequest,
+    CreateNoteRequest, Note, NotePatchAck, NoteSummary, NoteVersion, PatchNoteRequest,
+    ReorderNotesRequest, TagSummary, UpdateNoteRequest, UpdateNoteTagsRequest,
 };
 use crate::routes::access::version_history_cutoff;
 use crate::routes::attachments::delete_attachment_object;
@@ -25,14 +25,22 @@ pub(super) const NOTE_COLUMNS: &str =
         WHERE nt.user_id=notes.user_id AND nt.note_id=notes.id AND t.is_deleted=false), ARRAY[]::TEXT[]) AS tags";
 
 mod core;
+mod document_store;
 mod helpers;
+mod imports;
 mod mutations;
 mod search_trash;
 mod tags;
 mod versions;
 
 pub use core::*;
+use document_store::*;
+pub(crate) use document_store::{
+    load_note_document, note_prefix as sync_note_prefix, patch_note_document, snapshot_note_blocks,
+    store_note_document, store_synced_document, sync_document_payload,
+};
 use helpers::*;
+pub use imports::*;
 pub use mutations::*;
 pub use search_trash::*;
 pub use tags::*;

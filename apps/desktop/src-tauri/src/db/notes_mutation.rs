@@ -1,6 +1,57 @@
 use super::*;
 
 impl Database {
+    pub fn patch_note(
+        &self,
+        id: &str,
+        base_version: i64,
+        patches: &[(usize, usize, String)],
+    ) -> Result<Option<NotePatchMetadata>> {
+        let mut conn = self.conn.lock().unwrap();
+        let current_version = conn
+            .query_row(
+                "SELECT version FROM notes WHERE id=?1 AND is_deleted=0",
+                params![id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        let Some(current_version) = current_version else {
+            return Ok(None);
+        };
+        if current_version != base_version {
+            return Err(rusqlite::Error::InvalidParameterName(
+                "note version conflict".into(),
+            ));
+        }
+        let now = Utc::now().to_rfc3339();
+        let tx = conn.transaction()?;
+        self.snapshot_note_if_due_locked(&tx, id, &now)?;
+        patch_note_blocks(&tx, id, patches)?;
+        let prefix = note_prefix(&tx, id, 32 * 1024)?;
+        let title = extract_title(&prefix);
+        let preview = make_preview_without_title(&prefix);
+        tx.execute(
+            "UPDATE notes SET title=?1,preview=?2,plain_text='',content='',updated_at=?3,version=version+1
+             WHERE id=?4 AND version=?5 AND is_deleted=0",
+            params![title, preview, now, id, base_version],
+        )?;
+        enqueue_change(&tx, "note", id, "upsert", &now)?;
+        let metadata = tx.query_row(
+            "SELECT version,title,preview,updated_at FROM notes WHERE id=?1",
+            params![id],
+            |row| {
+                Ok(NotePatchMetadata {
+                    version: row.get(0)?,
+                    title: row.get(1)?,
+                    preview: row.get(2)?,
+                    updated_at: row.get(3)?,
+                })
+            },
+        )?;
+        tx.commit()?;
+        Ok(Some(metadata))
+    }
+
     #[cfg(test)]
     pub fn update_note(&self, id: &str, content: &str) -> Result<Option<Note>> {
         self.update_note_with_yjs(id, content, None)
@@ -15,19 +66,19 @@ impl Database {
         let mut conn = self.conn.lock().unwrap();
         let now = Utc::now().to_rfc3339();
         let title = extract_title(content);
-        let plain_text = html_to_text(content);
         let preview = make_preview_without_title(content);
         let tx = conn.transaction()?;
 
         self.snapshot_note_if_due_locked(&tx, id, &now)?;
 
+        store_note_document(&tx, id, content)?;
         let rows = tx.execute(
             "UPDATE notes SET title = ?1, content = ?2, plain_text = ?3, preview = ?4,
                               updated_at = ?5, version = version + 1,
                               yjs_state = COALESCE(?7, yjs_state),
                               yjs_state_version = yjs_state_version + CASE WHEN ?7 IS NULL THEN 0 ELSE 1 END
              WHERE id = ?6 AND is_deleted = 0",
-            params![title, content, plain_text, preview, now, id, yjs_state],
+            params![title, "", "", preview, now, id, yjs_state],
         )?;
 
         if rows == 0 {
@@ -98,6 +149,7 @@ impl Database {
             )?;
             enqueue_change(&tx, "note", id, "delete", &now)?;
         }
+        collect_unreferenced_blocks(&tx)?;
         tx.commit()?;
         Ok(rows > 0)
     }
@@ -190,14 +242,15 @@ impl Database {
             "SELECT n.id, n.title, n.preview,
                     n.is_pinned, n.created_at, n.updated_at
              FROM notes n
-             JOIN notes_fts fts ON n.rowid = fts.rowid
-             WHERE notes_fts MATCH ?1 AND n.is_deleted = 0
-             ORDER BY rank
+             WHERE n.is_deleted = 0 AND (n.title LIKE '%' || ?1 || '%' OR EXISTS(
+               SELECT 1 FROM note_document_blocks m JOIN document_block_fts f ON f.block_hash=m.block_hash
+               WHERE m.note_id=n.id AND document_block_fts MATCH ?2))
+             ORDER BY n.updated_at DESC
              LIMIT 50",
         )?;
 
         let notes = stmt
-            .query_map(params![normalized_query], |row| {
+            .query_map(params![query.trim(), normalized_query], |row| {
                 Ok(NoteSummary {
                     id: row.get(0)?,
                     title: row.get(1)?,

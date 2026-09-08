@@ -21,7 +21,11 @@ impl SyncService {
         serde_json::from_slice(&data).map_err(|e| format!("Invalid sync config: {e}"))
     }
 
-    pub fn set_config(&self, input: SyncConfigInput) -> Result<SyncConfig, String> {
+    pub fn set_config(
+        &self,
+        input: SyncConfigInput,
+        local_inventory_count: i64,
+    ) -> Result<SyncConfig, String> {
         if input.provider != PROVIDER_NAME && !input.provider.is_empty() {
             return Err(format!("Unsupported sync provider: {}", input.provider));
         }
@@ -50,6 +54,17 @@ impl SyncService {
             existing.endpoint != endpoint || existing.username != username;
         let cloud_identity_changed =
             existing.cloud_url != cloud_url || existing.cloud_email != cloud_email;
+        let cloud_scope = cloud_bootstrap_scope_for(&cloud_url, &cloud_email);
+        let authority_changed = existing.cloud_authority_scope != cloud_scope;
+        if input.cloud_enabled
+            && authority_changed
+            && local_inventory_count > 0
+            && !input.confirm_cloud_merge
+        {
+            return Err(format!(
+                "启用新云账号将合并本机的 {local_inventory_count} 项数据；请先明确确认合并"
+            ));
+        }
         let mut config = SyncConfig {
             enabled: input.enabled,
             provider: input.provider,
@@ -68,6 +83,13 @@ impl SyncService {
                 0
             } else {
                 existing.cloud_token_created_at
+            },
+            cloud_authority_scope: if input.cloud_enabled
+                && (input.confirm_cloud_merge || local_inventory_count == 0)
+            {
+                cloud_scope
+            } else {
+                existing.cloud_authority_scope.clone()
             },
             password_salt: existing.password_salt.clone(),
             webdav_password_encrypted: existing.webdav_password_encrypted.clone(),
@@ -149,7 +171,15 @@ impl SyncService {
                 }
                 let mut cloud_envelopes = Vec::with_capacity(changes.len());
                 for change in &changes {
-                    let envelope = build_envelope(db, change, &config.device_id)?;
+                    let mut envelope = build_envelope(db, change, &config.device_id)?;
+                    if envelope.document_manifest.is_some() {
+                        envelope.document_blocks = db
+                            .unannounced_document_blocks(
+                                &cloud_block_scope(&config),
+                                &change.entity_id,
+                            )
+                            .map_err(|e| e.to_string())?;
+                    }
                     if let Some(attachment) = &envelope.attachment {
                         let bytes = std::fs::read(attachments_dir.join(&attachment.relative_path))
                             .map_err(|error| {
@@ -175,6 +205,19 @@ impl SyncService {
                 for sequence in response.acknowledged_sequences {
                     db.mark_change_synced(sequence)
                         .map_err(|error| error.to_string())?;
+                }
+                if response.conflicts == 0 {
+                    let hashes = cloud_envelopes
+                        .iter()
+                        .flat_map(|envelope| {
+                            envelope
+                                .document_blocks
+                                .iter()
+                                .map(|block| block.hash.clone())
+                        })
+                        .collect::<Vec<_>>();
+                    db.mark_document_blocks_announced(&cloud_block_scope(&config), &hashes)
+                        .map_err(|e| e.to_string())?;
                 }
             }
 
@@ -235,6 +278,30 @@ impl SyncService {
             return v4::has_remote_changes(&provider, db, &config, &workspace).await;
         }
         Ok(false)
+    }
+
+    pub async fn cloud_collaboration_url(&self, note_id: &str) -> Result<Option<String>, String> {
+        let _guard = self.sync_lock.lock().await;
+        let mut config = self.get_config()?;
+        if !config.cloud_enabled || config.cloud_url.is_empty() {
+            return Ok(None);
+        }
+        let token = self.get_cloud_token(&mut config).await?;
+        self.save_config(&config)?;
+        let socket_base = if let Some(rest) = config.cloud_url.strip_prefix("https://") {
+            format!("wss://{rest}")
+        } else if let Some(rest) = config.cloud_url.strip_prefix("http://") {
+            format!("ws://{rest}")
+        } else {
+            return Err("Cloud collaboration requires an HTTP(S) URL".to_string());
+        };
+        use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+        let note = utf8_percent_encode(note_id, NON_ALPHANUMERIC);
+        let token = utf8_percent_encode(&token, NON_ALPHANUMERIC);
+        let client = utf8_percent_encode(&config.device_id, NON_ALPHANUMERIC);
+        Ok(Some(format!(
+            "{socket_base}/api/collab/notes/{note}/ws?token={token}&client_id={client}"
+        )))
     }
 
     pub async fn webdav_storage_status(&self) -> Result<WebDavStorageStatus, String> {
@@ -321,6 +388,14 @@ impl SyncService {
         let password = get_webdav_password(&config)?;
         test_webdav_connection(&config.endpoint, &config.username, &password).await
     }
+}
+
+fn cloud_bootstrap_scope_for(url: &str, email: &str) -> String {
+    format!("cloud:{url}:{}", email.trim().to_ascii_lowercase())
+}
+
+fn cloud_block_scope(config: &SyncConfig) -> String {
+    format!("{}:blocks", cloud_bootstrap_scope(config))
 }
 
 #[cfg(test)]

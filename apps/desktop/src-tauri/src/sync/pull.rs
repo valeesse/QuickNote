@@ -211,7 +211,26 @@ pub(super) async fn apply_envelope(
             let Some(note) = &envelope.note else {
                 return Ok((false, false));
             };
-            db.apply_remote_note(note, &causal_version, local_device_id)
+            if let Some(manifest) = envelope.document_manifest.as_ref() {
+                if let Some(result) = db
+                    .apply_remote_note_manifest(
+                        note,
+                        manifest,
+                        &envelope.document_blocks,
+                        &causal_version,
+                    )
+                    .map_err(|e| e.to_string())?
+                {
+                    return Ok(result);
+                }
+            }
+            let mut note = note.clone();
+            if let Some(manifest) = envelope.document_manifest.as_ref() {
+                note.content = db
+                    .hydrate_sync_document(manifest, &envelope.document_blocks)
+                    .map_err(|e| e.to_string())?;
+            }
+            db.apply_remote_note(&note, &causal_version, local_device_id)
                 .map_err(|e| e.to_string())
         }
         "attachment" => {

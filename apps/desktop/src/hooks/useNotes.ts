@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect, useRef } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { invoke, isTauri } from "@/utils/tauri";
 import type { Note, NoteSummary, NoteVersion, SaveStatus, TagSummary } from "@/types";
+import type { NotePatchAck } from "@contracts";
 
 import { loadDraftJournal, getErrorMessage, type DraftState } from "./draftJournal";
 import { useDraftManager } from "./useDraftManager";
@@ -27,6 +28,20 @@ export function useNotes() {
   const [versions, setVersions] = useState<NoteVersion[]>([]);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [editorEpoch, setEditorEpoch] = useState(0);
+  const onPatchSaved = useCallback((id: string, ack: NotePatchAck) => {
+    setActiveNote((current) => current?.id === id
+      ? { ...current, version: ack.version, title: ack.title, updated_at: ack.updated_at }
+      : current);
+    setNotes((current) => current.map((note) => note.id === id
+      ? { ...note, title: ack.title, preview: ack.preview, updated_at: ack.updated_at }
+      : note));
+  }, [setActiveNote]);
+  const onDocumentMounted = useCallback((id: string) => {
+    setActiveNote((current) => current?.id === id && current.content
+      ? { ...current, content: "" }
+      : current);
+  }, [setActiveNote]);
   const [searchQuery, setSearchQuery] = useState("");
   const [initialDrafts] = useState(loadDraftJournal);
   const draftsRef = useRef<Map<string, DraftState>>(initialDrafts);
@@ -118,6 +133,26 @@ export function useNotes() {
   const { clearVersions, deleteVersion, loadDeletedNotes, loadVersions, purgeAllNotes,
     purgeNote, resolveAttachment, restoreNote, restoreVersion, saveAttachment,
     toggleVersionPin, undoDelete } = archiveActions;
+  const importDocument = useCallback(async (id: string, _baseVersion: number, file: File) => {
+    try {
+      setSaveStatus("saving");
+      setErrorMessage(null);
+      if (!(await draftActions.flushDraft(id))) throw new Error("现有草稿尚未保存，已取消导入");
+      const content = await file.text();
+      const updated = await invoke<Note | null>("update_note", { id, content });
+      if (!updated) throw new Error("便签已不存在或已被删除");
+      draftsRef.current.delete(id);
+      setActiveNote(updated);
+      setEditorEpoch((current) => current + 1);
+      setSaveStatus("saved");
+      window.dispatchEvent(new Event("quicknote:sync-needed"));
+      await loadNotes();
+    } catch (error) {
+      setErrorMessage(getErrorMessage(error));
+      setSaveStatus("error");
+      throw error;
+    }
+  }, [draftActions.flushDraft, loadNotes, setActiveNote]);
   useEffect(() => {
     const timer = setTimeout(() => void loadNotes(), searchQuery.trim() ? 200 : 0);
     return () => clearTimeout(timer);
@@ -173,6 +208,8 @@ export function useNotes() {
     createNote,
     selectNote,
     updateNote,
+    importDocument,
+    editorEpoch,
     deleteNote,
     togglePin,
     updateNoteTags,
@@ -192,5 +229,7 @@ export function useNotes() {
     resolveAttachment,
     flushAllDrafts,
     refreshAfterSync,
+    onPatchSaved,
+    onDocumentMounted,
   };
 }

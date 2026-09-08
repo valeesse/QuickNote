@@ -28,6 +28,7 @@ use windows::{
 #[derive(Clone)]
 pub struct AppPaths {
     pub attachments_dir: PathBuf,
+    pub backups_dir: PathBuf,
 }
 
 #[derive(Clone, Default)]
@@ -57,12 +58,14 @@ pub struct AttachmentDataUrl {
 }
 
 mod attachments;
+mod backup;
 mod clipboard;
 mod clipboard_support;
 mod notes;
 mod sync_commands;
 
 pub use attachments::*;
+pub use backup::*;
 pub use clipboard::*;
 use clipboard_support::*;
 pub use notes::*;

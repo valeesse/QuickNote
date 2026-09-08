@@ -29,7 +29,8 @@
 
 ### 📝 智能便签
 
-- 基于 Tiptap 的富文本编辑器，**输入即渲染** Markdown
+- 基于 CodeMirror 的纯 Markdown 源码编辑器，提供独立的 GFM 阅读视图
+- 45 MiB 级文档使用约 64 KiB 内容寻址块、局部补丁和虚拟化渲染；Web 导入采用流式分块原子提交
 - 支持任务列表、代码块、图片粘贴、高亮标注
 - 版本历史自动保存，支持回滚和置顶
 - 回收站软删除，误删可恢复
@@ -60,9 +61,11 @@
 ### 🔐 安全与隐私
 
 - 本地数据使用 SQLite 存储，离线完全可用
+- Web 安装版缓存应用壳，并按账号保存 IndexedDB/Yjs 离线副本
 - 凭据 AES-256-GCM 加密，密码不入库
 - 云端部署仅通过 HTTPS 通信
 - 内容寻址附件，持久草稿，幂等同步
+- 桌面设置可创建包含数据库、Markdown 内容块、附件和清单的可恢复快照
 
 ## 📸 截图
 
@@ -71,7 +74,7 @@
 <!-- 
 <div align="center">
   <img src="docs/screenshots/main-window.png" alt="主界面" width="600" />
-  <p><em>主界面：便签列表 + 富文本编辑器</em></p>
+  <p><em>主界面：便签列表 + Markdown 编辑器</em></p>
 </div>
 
 <div align="center">
@@ -210,7 +213,7 @@ docker compose -f docker-compose.yml -f tests/docker-compose.test.yml up -d
 |---|---|
 | 桌面框架 | Tauri 2.5 (Rust) |
 | 前端 UI | React 18 + TypeScript 5.7 + Tailwind CSS v4 |
-| 编辑器 | Tiptap + Yjs 协同编辑 |
+| 编辑器 | CodeMirror 6 + `Y.Text("markdown")` 协同编辑 |
 | 本地存储 | SQLite (rusqlite) |
 | 云端 API | Axum + PostgreSQL + SeaweedFS |
 | Web 部署 | Nginx + Docker |

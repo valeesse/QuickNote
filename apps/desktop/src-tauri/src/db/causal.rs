@@ -113,6 +113,45 @@ pub(super) fn upsert_remote_note_locked(conn: &Connection, remote: &Note) -> Res
             remote.is_deleted,
         ],
     )?;
+    store_note_document(conn, &remote.id, &remote.content)?;
+    conn.execute(
+        "UPDATE notes SET content='' WHERE id=?1",
+        params![remote.id],
+    )?;
+    Ok(())
+}
+
+pub(super) fn upsert_remote_note_manifest_locked(
+    conn: &Connection,
+    remote: &Note,
+    manifest: &DocumentManifest,
+    incoming: &[quicknote_protocol::DocumentBlock],
+) -> Result<()> {
+    let prefix = store_sync_note_document(conn, &remote.id, manifest, incoming)?;
+    conn.execute(
+        "INSERT INTO notes(
+            id, title, content, plain_text, preview, yjs_state, yjs_state_version,
+            is_pinned, sort_order, created_at, updated_at, version, is_deleted
+         ) VALUES(?1,?2,'','',?3,?4,?5,?6,?7,?8,?9,?10,?11)
+         ON CONFLICT(id) DO UPDATE SET
+            title=excluded.title,content='',plain_text='',preview=excluded.preview,
+            yjs_state=excluded.yjs_state,yjs_state_version=excluded.yjs_state_version,
+            is_pinned=excluded.is_pinned,sort_order=excluded.sort_order,
+            updated_at=excluded.updated_at,version=excluded.version,is_deleted=excluded.is_deleted",
+        params![
+            remote.id,
+            remote.title,
+            make_preview_without_title(&prefix),
+            remote.yjs_state,
+            remote.yjs_state_version,
+            remote.is_pinned,
+            remote.sort_order,
+            remote.created_at,
+            remote.updated_at,
+            remote.version,
+            remote.is_deleted,
+        ],
+    )?;
     Ok(())
 }
 
@@ -123,6 +162,14 @@ pub(super) fn enqueue_change(
     operation: &str,
     changed_at: &str,
 ) -> Result<()> {
+    // The outbox represents desired current entity state, not edit history. A
+    // later local edit supersedes an unacknowledged row for the same entity.
+    // Delete+insert also gives it a fresh sequence so batch acknowledgement can
+    // never accidentally consume an edit created while a sync was in flight.
+    conn.execute(
+        "DELETE FROM sync_changes WHERE synced=0 AND entity_type=?1 AND entity_id=?2",
+        params![entity_type, entity_id],
+    )?;
     conn.execute(
         "INSERT INTO sync_changes(entity_type, entity_id, operation, changed_at, synced)
          VALUES(?1, ?2, ?3, ?4, 0)",
@@ -161,6 +208,8 @@ pub(super) fn insert_conflict_copy(
         params![id, title, source.content, plain_text, preview, now, now],
     )?;
     if inserted > 0 {
+        store_note_document(conn, &id, &source.content)?;
+        conn.execute("UPDATE notes SET content='' WHERE id=?1", params![id])?;
         enqueue_change(conn, "note", &id, "upsert", &now)?;
     }
     Ok(id)

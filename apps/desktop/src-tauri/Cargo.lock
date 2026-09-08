@@ -2989,6 +2989,7 @@ dependencies = [
  "chrono",
  "clipboard-win",
  "flate2",
+ "futures",
  "image",
  "percent-encoding",
  "quick-xml 0.38.4",
@@ -3018,6 +3019,7 @@ name = "quicknote-protocol"
 version = "0.1.1"
 dependencies = [
  "serde",
+ "sha2",
 ]
 
 [[package]]

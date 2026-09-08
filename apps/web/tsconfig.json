@@ -33,10 +33,9 @@
       "y-indexeddb": ["node_modules/y-indexeddb"],
       "y-protocols/*": ["node_modules/y-protocols/*"],
       "yjs/*": ["node_modules/yjs/*"],
-      "@tiptap/core": ["node_modules/@tiptap/core"],
-      "@tiptap/core/*": ["node_modules/@tiptap/core/*"],
-      "@tiptap/*": ["node_modules/@tiptap/*"],
-      "@tiptap/pm/*": ["node_modules/@tiptap/pm/*"]
+      "@codemirror/*": ["node_modules/@codemirror/*"],
+      "@lezer/*": ["node_modules/@lezer/*"],
+      "turndown": ["node_modules/@types/turndown/index.d.ts"]
     }
   },
   "include": ["src"]

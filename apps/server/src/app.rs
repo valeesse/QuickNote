@@ -33,6 +33,19 @@ pub fn build_router(state: Arc<AppState>) -> Router {
                 .delete(routes::notes::delete_note),
         )
         .route("/api/notes/{id}/restore", post(routes::notes::restore_note))
+        .route("/api/notes/{id}/patches", put(routes::notes::patch_note))
+        .route(
+            "/api/notes/{id}/imports",
+            post(routes::notes::start_document_import),
+        )
+        .route(
+            "/api/notes/{id}/imports/{import_id}/blocks/{hash}",
+            put(routes::notes::upload_document_import_block),
+        )
+        .route(
+            "/api/notes/{id}/imports/{import_id}/commit",
+            post(routes::notes::commit_document_import),
+        )
         .route("/api/notes/{id}/tags", put(routes::notes::update_note_tags))
         .route("/api/notes/{id}/pin", patch(routes::notes::toggle_pin))
         .route("/api/notes/{id}/purge", delete(routes::notes::purge_note))

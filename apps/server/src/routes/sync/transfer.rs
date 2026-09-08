@@ -106,6 +106,17 @@ pub async fn push(
         canonical.device_id = "cloud".to_string();
         canonical.seq = server_seq;
         canonical.causal_version = Some(causal_version);
+        apply_to_canonical(&mut tx, user_id, &accepted_envelope).await?;
+        if canonical.entity_type == "note" && canonical.operation == "upsert" {
+            let (manifest, blocks) =
+                crate::routes::notes::sync_document_payload(&mut tx, user_id, &canonical.entity_id)
+                    .await?;
+            canonical.document_manifest = Some(manifest);
+            canonical.document_blocks = blocks;
+            if let Some(note) = canonical.note.as_mut() {
+                note.content.clear();
+            }
+        }
         let envelope_json = serde_json::to_value(&canonical)
             .map_err(|error| AppError::Internal(format!("Serialize error: {error}")))?;
 
@@ -128,7 +139,6 @@ pub async fn push(
 
         debug_assert_eq!(result.rows_affected(), 1);
 
-        apply_to_canonical(&mut tx, user_id, &accepted_envelope).await?;
         touch_sync_cursor(&mut tx, user_id, &envelope.device_id, envelope.seq).await?;
         tx.commit().await?;
         if let Some(note) = accepted_envelope.note.as_ref() {

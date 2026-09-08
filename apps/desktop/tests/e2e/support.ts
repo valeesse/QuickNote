@@ -24,7 +24,13 @@ export async function installMockBackend(page: Page): Promise<void> {
     const load = (): Note[] => JSON.parse(localStorage.getItem(key) || "[]");
     const save = (notes: Note[]) => localStorage.setItem(key, JSON.stringify(notes));
     const text = (html: string) => html.replace(/<img\b[^>]*>/gi, " [图片] ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-    const title = (html: string) => text(html).slice(0, 100) || "无标题";
+    const title = (content: string) => {
+      if (!content.trimStart().startsWith("<")) {
+        const firstLine = content.split(/\r?\n/).find((line) => line.trim()) || "";
+        return firstLine.replace(/^#{1,7}[ \t]*/, "").trim().slice(0, 100) || "无标题";
+      }
+      return text(content).slice(0, 100) || "无标题";
+    };
     const summary = (note: Note) => ({
       id: note.id,
       title: note.title,
@@ -113,6 +119,29 @@ export async function installMockBackend(page: Page): Promise<void> {
           note.version += 1;
           save(notes);
           return note;
+        }
+        if (cmd === "patch_note") {
+          const delay = Number(localStorage.getItem("quicknote-e2e-save-delay") || 0);
+          if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+          const failures = Number(localStorage.getItem("quicknote-e2e-save-failures") || 0);
+          if (failures > 0) {
+            localStorage.setItem("quicknote-e2e-save-failures", String(failures - 1));
+            throw new Error("simulated save failure");
+          }
+          const note = notes.find((item) => item.id === args.id);
+          if (!note) return null;
+          if (note.version !== args.baseVersion) throw new Error("note version conflict");
+          const patches = [...(args.patches || [])].sort((left: any, right: any) => right.from - left.from);
+          let content = note.content;
+          for (const patch of patches) {
+            content = content.slice(0, patch.from) + String(patch.insert || "") + content.slice(patch.to);
+          }
+          note.content = content;
+          note.title = title(content);
+          note.updated_at = new Date().toISOString();
+          note.version += 1;
+          save(notes);
+          return { version: note.version, title: note.title, preview: text(note.content).slice(0, 200), updated_at: note.updated_at };
         }
         if (cmd === "search_notes") {
           const query = String(args.query || "").toLowerCase();

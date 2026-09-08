@@ -44,12 +44,14 @@ pub(super) async fn push_state(
 
         let mut envelopes = Vec::with_capacity(entities.len());
         for (entity_type, entity_id) in &entities {
-            envelopes.push(build_state_envelope(
-                db,
-                entity_type,
-                entity_id,
-                &config.device_id,
-            )?);
+            let mut envelope = build_state_envelope(db, entity_type, entity_id, &config.device_id)?;
+            if entity_type == "note" && envelope.operation == "upsert" {
+                envelope.document_blocks = db
+                    .document_sync_payload(entity_id)
+                    .map_err(|error| error.to_string())?
+                    .1;
+            }
+            envelopes.push(envelope);
         }
 
         // Keep batches bounded. A single large note is still sent by itself.
@@ -285,6 +287,17 @@ pub(super) fn build_state_envelope(
         _ => {}
     }
 
+    let (document_manifest, document_blocks) = if operation == "upsert" && entity_type == "note" {
+        let manifest = db
+            .document_sync_manifest(entity_id)
+            .map_err(|e| e.to_string())?;
+        if let Some(value) = note.as_mut() {
+            value.content.clear();
+        }
+        (Some(manifest), Vec::new())
+    } else {
+        (None, Vec::new())
+    };
     Ok(SyncEnvelope {
         schema_version: 2,
         device_id: device_id.to_string(),
@@ -300,6 +313,8 @@ pub(super) fn build_state_envelope(
         clipboard,
         tag,
         note_tag,
+        document_manifest,
+        document_blocks,
     })
 }
 
@@ -348,6 +363,18 @@ pub(super) fn build_envelope(
         _ => {}
     }
 
+    let (document_manifest, document_blocks) =
+        if change.operation == "upsert" && change.entity_type == "note" {
+            let manifest = db
+                .document_sync_manifest(&change.entity_id)
+                .map_err(|e| e.to_string())?;
+            if let Some(value) = note.as_mut() {
+                value.content.clear();
+            }
+            (Some(manifest), Vec::new())
+        } else {
+            (None, Vec::new())
+        };
     Ok(SyncEnvelope {
         schema_version: 2,
         device_id: device_id.to_string(),
@@ -363,5 +390,7 @@ pub(super) fn build_envelope(
         clipboard,
         tag,
         note_tag,
+        document_manifest,
+        document_blocks,
     })
 }

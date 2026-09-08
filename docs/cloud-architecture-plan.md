@@ -38,9 +38,15 @@ cloud_primary -> export_snapshot -> cloud_primary
 - Web 编辑器正文改用逻辑附件引用，不再持久化 Base64。
 - Web 自动保存改为按便签隔离的串行队列，切换、删除和隐藏前 flush。
 - TypeScript 领域模型收敛至 `packages/contracts`；Rust 实体、版本向量、冲突关系和 envelope 收敛至 `crates/quicknote-protocol`。
+- 云账号切换使用 `cloud URL + email` 权威作用域；本机已有数据时必须显式确认合并，正文块确认缓存也按账号隔离。
+- Web 与桌面共享 `Y.Text("markdown")` 协同编辑器；桌面云模式通过短期缓存的云令牌连接实时通道，Web 使用 HttpOnly 会话。
+- 服务端 Yjs 使用追加日志，达到 128 条或 4 MiB 尾部后才压缩快照；重试收据与更新正文分离，避免每次按键重写全量 CRDT。
+- 大 Markdown 导入使用临时会话、UTF-8 安全的约 64 KiB 内容块和版本锁，上传完成后原子替换清单；中途编辑会导致提交冲突而不是覆盖。
+- Web 通过 Service Worker 缓存应用壳，并按账号保存便签列表、正文和标签副本；Yjs IndexedDB 保存离线编辑，恢复网络后重放。
+- 桌面端提供一致性本机快照，明确区分“多端同步”和“可恢复备份”。
 
-## 后续工作边界
+## 运维扩展边界
 
 服务端 WebDAV 镜像与一次性导入需要独立 worker。worker 持有加密后的 WebDAV 凭据，消费云 change log，把 envelope 和 SeaweedFS 对象写入现有不可变目录。该 worker 不得写回 Postgres，导入 worker 除外。
 
-前端继续收敛为共享应用核心：`NoteRepository`、`AttachmentRepository` 和平台能力接口；桌面使用 Tauri adapter，Web 使用 HTTP adapter。TipTap 编辑器、草稿队列、列表和剪贴板 UI 应移动到共享 package，平台壳只负责认证、托盘和窗口生命周期。
+前端继续收敛为共享应用核心：`NoteRepository`、`AttachmentRepository` 和平台能力接口；桌面使用 Tauri adapter，Web 使用 HTTP adapter。CodeMirror Markdown 编辑器、阅读投影、草稿队列、列表和剪贴板 UI 位于共享 package，平台壳只负责认证、托盘和窗口生命周期。

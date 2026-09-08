@@ -58,7 +58,7 @@ pub async fn list_page(
     let updated_at = cursor.as_ref().map(|value| value.updated_at.as_str());
     let id = cursor.as_ref().map(|value| value.id.as_str());
     let rows: Vec<PageRow> = sqlx::query_as(
-        "SELECT n.id,n.title,LEFT(n.content,200) AS preview,n.is_pinned,n.sort_order,
+        "SELECT n.id,n.title,n.preview,n.is_pinned,n.sort_order,
          n.created_at,n.updated_at,COALESCE(array_agg(t.name ORDER BY lower(t.name))
          FILTER (WHERE t.id IS NOT NULL),ARRAY[]::TEXT[]) AS tags
          FROM notes n
@@ -73,7 +73,7 @@ pub async fn list_page(
            OR (CASE WHEN n.is_pinned THEN 1 ELSE 0 END=$3 AND n.sort_order=$4 AND n.updated_at<$5)
            OR (CASE WHEN n.is_pinned THEN 1 ELSE 0 END=$3 AND n.sort_order=$4
                AND n.updated_at=$5 AND n.id<$6))
-         GROUP BY n.id,n.title,n.content,n.is_pinned,n.sort_order,n.created_at,n.updated_at
+         GROUP BY n.id,n.title,n.preview,n.is_pinned,n.sort_order,n.created_at,n.updated_at
          ORDER BY n.is_pinned DESC,n.sort_order DESC,n.updated_at DESC,n.id DESC LIMIT $7",
     )
     .bind(user_id)

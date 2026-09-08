@@ -31,8 +31,10 @@ async fn prepare_creates_v4_content_addressed_collections() {
         "/v4/attachments",
         "/v4/attachment-manifests",
         "/v4/attachment-chunks",
+        "/v4/document-blocks",
         "/v4/gc",
         "/v4/gc/candidates",
+        "/v4/gc/buckets",
     ] {
         Mock::given(method("MKCOL"))
             .and(path(collection_path))

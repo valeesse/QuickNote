@@ -13,6 +13,24 @@ export interface Note {
   tags: string[];
 }
 
+export interface TextPatch {
+  from: number;
+  to: number;
+  insert: string;
+}
+
+export interface NotePatchBatch {
+  baseVersion: number;
+  patches: TextPatch[];
+}
+
+export interface NotePatchAck {
+  version: number;
+  title: string;
+  preview: string;
+  updated_at: string;
+}
+
 export interface NoteSummary {
   id: string;
   title: string;

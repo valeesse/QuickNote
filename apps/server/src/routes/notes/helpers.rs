@@ -153,6 +153,13 @@ pub(super) fn extract_title(content: &str) -> String {
 }
 
 pub(super) fn extract_plain_text(content: &str) -> String {
+    if !content.trim_start().starts_with('<') {
+        return content
+            .lines()
+            .map(|line| line.trim_start_matches('#').trim())
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     let mut plain = String::with_capacity(content.len());
     let mut in_tag = false;
     let mut tag = String::new();

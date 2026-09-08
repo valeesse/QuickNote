@@ -22,13 +22,22 @@ pub async fn append_change(
         .await?;
     let (causal_version, _) =
         next_causal_version(tx, user_id, entity_type, entity_id, None).await?;
-    let (note, attachment, clipboard, tag, note_tag) = match payload {
+    let (mut note, attachment, clipboard, tag, note_tag) = match payload {
         ChangePayload::None => (None, None, None, None, None),
         ChangePayload::Note(value) => (Some(value), None, None, None, None),
         ChangePayload::Attachment(value) => (None, Some(value), None, None, None),
         ChangePayload::Clipboard(value) => (None, None, Some(value), None, None),
         ChangePayload::Tag(value) => (None, None, None, Some(value), None),
         ChangePayload::NoteTag(value) => (None, None, None, None, Some(value)),
+    };
+    let (document_manifest, document_blocks) = if entity_type == "note" && operation == "upsert" {
+        let payload = crate::routes::notes::sync_document_payload(tx, user_id, entity_id).await?;
+        if let Some(note) = note.as_mut() {
+            note.content.clear();
+        }
+        (Some(payload.0), payload.1)
+    } else {
+        (None, Vec::new())
     };
     let envelope = SyncEnvelope {
         schema_version: 2,
@@ -45,6 +54,8 @@ pub async fn append_change(
         clipboard,
         tag,
         note_tag,
+        document_manifest,
+        document_blocks,
     };
     let envelope_json = serde_json::to_value(&envelope)
         .map_err(|error| AppError::Internal(format!("Serialize error: {error}")))?;

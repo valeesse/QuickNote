@@ -6,7 +6,6 @@ impl Database {
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
         let title = extract_title(content);
-        let plain_text = html_to_text(content);
         let preview = make_preview_without_title(content);
         let tx = conn.transaction()?;
         let sort_order = tx.query_row(
@@ -18,8 +17,9 @@ impl Database {
         tx.execute(
             "INSERT INTO notes (id, title, content, plain_text, preview, is_pinned, sort_order, created_at, updated_at, version, is_deleted)
              VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, 1, 0)",
-            params![id, title, content, plain_text, preview, sort_order, now, now],
+            params![id, title, "", "", preview, sort_order, now, now],
         )?;
+        store_note_document(&tx, &id, content)?;
         enqueue_change(&tx, "note", &id, "upsert", &now)?;
         tx.commit()?;
 
@@ -66,6 +66,7 @@ impl Database {
             .optional()?;
 
         Ok(note.map(|mut note| {
+            note.content = load_note_document(&conn, &note.id).unwrap_or(note.content);
             note.tags = tags_for_note(&conn, &note.id).unwrap_or_default();
             note
         }))

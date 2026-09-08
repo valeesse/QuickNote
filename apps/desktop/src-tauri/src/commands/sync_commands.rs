@@ -6,11 +6,24 @@ pub fn get_sync_config(sync: State<'_, Arc<SyncService>>) -> Result<SyncConfig, 
 }
 
 #[tauri::command]
+pub async fn get_cloud_collaboration_url(
+    sync: State<'_, Arc<SyncService>>,
+    note_id: String,
+) -> Result<Option<String>, String> {
+    sync.cloud_collaboration_url(&note_id).await
+}
+
+#[tauri::command]
 pub fn set_sync_config(
+    db: State<'_, DatabaseState>,
     sync: State<'_, Arc<SyncService>>,
     config: SyncConfigInput,
 ) -> Result<SyncConfig, String> {
-    sync.set_config(config)
+    sync.set_config(
+        config,
+        db.local_sync_inventory_count()
+            .map_err(|error| error.to_string())?,
+    )
 }
 
 #[tauri::command]

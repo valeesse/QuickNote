@@ -43,6 +43,43 @@ pub struct UpdateNoteRequest {
     pub content: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct TextPatch {
+    pub from: usize,
+    pub to: usize,
+    pub insert: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PatchNoteRequest {
+    pub base_version: i64,
+    pub patches: Vec<TextPatch>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NotePatchAck {
+    pub version: i64,
+    pub title: String,
+    pub preview: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentImportSession {
+    pub id: Uuid,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StartDocumentImportRequest {
+    #[serde(default)]
+    pub base_version: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CommitDocumentImportRequest {
+    pub manifest: quicknote_protocol::DocumentManifest,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct UpdateNoteTagsRequest {
     pub tags: Vec<String>,

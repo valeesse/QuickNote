@@ -1,5 +1,7 @@
 # QuickNote 需求方案与差距分析
 
+> 历史记录：本文描述的是早期 MVP 方案，其中 HTML/ProseMirror 正文方案已废弃。当前实现以 UTF-8 Markdown、CodeMirror、内容寻址分块和 `Y.Text("markdown")` 为准，见 [Markdown 单一真源架构](./markdown-view-strategy.md)。
+
 ## 目标定位
 
 QuickNote 应优先做成本地优先、低延迟、跨平台的高性能便签应用。核心体验不是“大文档写作”，而是随时呼出、快速记录、稳定保存、可靠搜索，并自然支持图文混排和 Markdown 风格输入。
@@ -7,8 +9,8 @@ QuickNote 应优先做成本地优先、低延迟、跨平台的高性能便签�
 ## 推荐 MVP
 
 - 跨平台桌面：Tauri + React，数据默认保存在本机应用目录。
-- 编辑体验：TipTap 富文本编辑器，支持标题、列表、任务列表、引用、代码块、高亮、图片粘贴/拖拽/插入。
-- Markdown 兼容：用 Markdown 快捷输入与 HTML/ProseMirror 文档作为内部存储格式，后续增加 Markdown 导入/导出。
+- 编辑体验：CodeMirror 源码编辑与独立阅读视图，支持标题、列表、任务列表、引用、代码块、表格和图片。
+- Markdown 兼容：UTF-8 Markdown 是唯一正文格式，HTML/Word 只在输入边界单向转换。
 - 数据层：SQLite + WAL + FTS5，便签列表只加载摘要，正文按需加载。
 - 性能策略：侧栏虚拟列表、输入防抖保存、图片写入前压缩、搜索走 FTS。
 - 可靠性：本地持久化、软删除、版本号、后续可扩展同步冲突处理。

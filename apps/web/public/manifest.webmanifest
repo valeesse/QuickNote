@@ -1,0 +1,12 @@
+{
+  "name": "QuickNote",
+  "short_name": "QuickNote",
+  "description": "离线优先的个人 Markdown 知识工具",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "icons": [
+    { "src": "/quicknote-icon.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

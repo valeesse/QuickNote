@@ -123,6 +123,10 @@ pub struct SyncConfig {
     pub cloud_cursor_seq: i64,
     #[serde(default)]
     pub cloud_token_created_at: i64,
+    /// The cloud account for which the user explicitly accepted importing the
+    /// current local replica. This is the personal-tool authority barrier.
+    #[serde(default)]
+    pub cloud_authority_scope: String,
     #[serde(default)]
     pub password_salt: Option<String>,
     #[serde(default)]
@@ -146,6 +150,7 @@ impl Default for SyncConfig {
             cloud_email: String::new(),
             cloud_cursor_seq: 0,
             cloud_token_created_at: 0,
+            cloud_authority_scope: String::new(),
             password_salt: None,
             webdav_password_encrypted: None,
             cloud_password_encrypted: None,
@@ -168,6 +173,8 @@ pub struct SyncConfigInput {
     #[serde(default)]
     pub cloud_email: String,
     pub cloud_password: Option<String>,
+    #[serde(default)]
+    pub confirm_cloud_merge: bool,
 }
 
 #[derive(Debug, Serialize)]

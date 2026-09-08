@@ -1,5 +1,42 @@
 use super::*;
 
+fn cloud_config(confirm_cloud_merge: bool) -> SyncConfigInput {
+    SyncConfigInput {
+        enabled: false,
+        provider: PROVIDER_NAME.to_string(),
+        endpoint: String::new(),
+        username: String::new(),
+        password: None,
+        cloud_enabled: true,
+        cloud_url: "https://notes.example.test".to_string(),
+        cloud_email: "Owner@Example.Test".to_string(),
+        cloud_password: Some("secret".to_string()),
+        confirm_cloud_merge,
+    }
+}
+
+#[test]
+fn cloud_account_requires_explicit_merge_confirmation_for_existing_data() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = SyncService::new(directory.path().join("sync.json"));
+    let error = service.set_config(cloud_config(false), 3).unwrap_err();
+    assert!(error.contains("明确确认合并"));
+    let unchanged = service.get_config().unwrap();
+    assert!(!unchanged.cloud_enabled);
+    assert!(unchanged.cloud_authority_scope.is_empty());
+}
+
+#[test]
+fn confirmed_cloud_account_is_persisted_as_normalized_authority_scope() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = SyncService::new(directory.path().join("sync.json"));
+    let saved = service.set_config(cloud_config(true), 3).unwrap();
+    assert_eq!(
+        saved.cloud_authority_scope,
+        "cloud:https://notes.example.test:owner@example.test"
+    );
+}
+
 #[test]
 fn envelope_validates_device_and_schema() {
     let envelope = SyncEnvelope {
@@ -30,6 +67,8 @@ fn envelope_validates_device_and_schema() {
         clipboard: None,
         tag: None,
         note_tag: None,
+        document_manifest: None,
+        document_blocks: Vec::new(),
     };
     assert!(validate_envelope(&envelope, "device-a").is_ok());
     assert!(validate_envelope(&envelope, "device-b").is_err());
@@ -134,6 +173,8 @@ async fn missing_remote_attachment_fails_pull() {
         clipboard: None,
         tag: None,
         note_tag: None,
+        document_manifest: None,
+        document_blocks: Vec::new(),
     };
     provider.objects.lock().unwrap().insert(
         format!("state/device-b/attachment/{id}.json"),

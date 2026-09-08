@@ -24,6 +24,7 @@ fn request_timeout(path: &str, body_len: usize) -> Duration {
         || path.starts_with("attachment-chunks/")
         || path.starts_with("v4/attachments/")
         || path.starts_with("v4/attachment-chunks/")
+        || path.starts_with("v4/document-blocks/")
     {
         if body_len == 0 {
             return Duration::from_secs(90);
@@ -159,8 +160,10 @@ impl SyncProvider for WebDavProvider {
         self.create_collection("v4/attachments").await?;
         self.create_collection("v4/attachment-manifests").await?;
         self.create_collection("v4/attachment-chunks").await?;
+        self.create_collection("v4/document-blocks").await?;
         self.create_collection("v4/gc").await?;
         self.create_collection("v4/gc/candidates").await?;
+        self.create_collection("v4/gc/buckets").await?;
         Ok(())
     }
 
@@ -251,6 +254,7 @@ impl SyncProvider for WebDavProvider {
             || path.starts_with("v4/attachments/")
             || path.starts_with("v4/attachment-manifests/")
             || path.starts_with("v4/attachment-chunks/")
+            || path.starts_with("v4/document-blocks/")
             || path.starts_with("v4/gc/candidates/")
             || path.starts_with("attachments/")
             || path.starts_with("attachment-manifests/")

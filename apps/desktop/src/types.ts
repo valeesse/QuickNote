@@ -16,6 +16,7 @@ export interface SyncConfig {
   cloud_email: string;
   cloud_cursor_seq: number;
   cloud_token_created_at: number;
+  cloud_authority_scope: string;
 }
 
 export interface SyncConfigInput {
@@ -28,6 +29,7 @@ export interface SyncConfigInput {
   cloud_url: string;
   cloud_email: string;
   cloud_password?: string;
+  confirm_cloud_merge?: boolean;
 }
 
 export interface ShortcutConfig {
@@ -58,6 +60,13 @@ export interface WebDavStorageStatus {
 export interface WebDavGcReport {
   deleted_objects: number;
   status: WebDavStorageStatus;
+}
+
+export interface BackupReport {
+  path: string;
+  database_bytes: number;
+  attachment_count: number;
+  attachment_bytes: number;
 }
 
 export type SyncStatus = "disabled" | "idle" | "waiting" | "syncing" | "retrying" | "synced" | "error";

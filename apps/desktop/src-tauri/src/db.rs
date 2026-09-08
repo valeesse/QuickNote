@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use uuid::Uuid;
 
 pub use quicknote_protocol::{
-    AttachmentRecord, CausalRelation, CausalVersion, ClipboardItem, Note, NoteSummary, NoteTag,
-    Tag, TagSummary,
+    AttachmentRecord, CausalRelation, CausalVersion, ClipboardItem, DocumentManifest, Note,
+    NoteSummary, NoteTag, Tag, TagSummary,
 };
 
 const VERSION_SNAPSHOT_INTERVAL_SECONDS: i64 = 5 * 60;
@@ -35,8 +35,16 @@ pub struct SyncChange {
     pub changed_at: String,
 }
 
+pub struct NotePatchMetadata {
+    pub version: i64,
+    pub title: String,
+    pub preview: String,
+    pub updated_at: String,
+}
+
 pub struct Database {
     conn: Mutex<Connection>,
+    db_path: PathBuf,
 }
 
 #[derive(Default)]
@@ -70,7 +78,7 @@ impl Deref for DatabaseState {
 impl Database {
     pub fn new(app_dir: PathBuf) -> Result<Self> {
         let db_path = app_dir.join("notes.db");
-        let conn = Connection::open(db_path)?;
+        let conn = Connection::open(&db_path)?;
 
         // Enable WAL mode for better concurrent read performance
         conn.execute_batch("PRAGMA journal_mode=WAL;")?;
@@ -109,6 +117,11 @@ impl Database {
         )?;
 
         let schema_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if schema_version < 8 {
+            // v8 changes the collaborative root from ProseMirror XML to
+            // Y.Text("markdown"). Markdown content blocks remain authoritative.
+            conn.execute("UPDATE notes SET yjs_state=NULL,yjs_state_version=0", [])?;
+        }
         if schema_version < 2 {
             let mut stmt = conn.prepare(
                 "SELECT id, content FROM notes WHERE content != '' AND (plain_text = '' OR preview = '')",
@@ -253,6 +266,16 @@ impl Database {
             );
             CREATE INDEX IF NOT EXISTS idx_sync_changes_pending
                 ON sync_changes(synced, seq);
+            DELETE FROM sync_changes
+             WHERE synced=0 AND EXISTS(
+                SELECT 1 FROM sync_changes newer
+                 WHERE newer.synced=0
+                   AND newer.entity_type=sync_changes.entity_type
+                   AND newer.entity_id=sync_changes.entity_id
+                   AND newer.seq>sync_changes.seq
+             );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_sync_changes_pending_entity
+                ON sync_changes(entity_type, entity_id) WHERE synced=0;
             CREATE INDEX IF NOT EXISTS idx_clipboard_recent
                 ON clipboard_items(is_deleted, is_pinned DESC, last_copied_at DESC);
             CREATE INDEX IF NOT EXISTS idx_clipboard_attachment_refs_attachment
@@ -288,7 +311,8 @@ impl Database {
             }
         }
 
-        conn.pragma_update(None, "user_version", 6)?;
+        initialize_document_store(&conn)?;
+        conn.pragma_update(None, "user_version", 8)?;
 
         // Create index on updated_at for sync
         conn.execute(
@@ -308,7 +332,15 @@ impl Database {
 
         Ok(Database {
             conn: Mutex::new(conn),
+            db_path,
         })
+    }
+
+    pub fn create_consistent_copy(&self, destination: &std::path::Path) -> Result<u64> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(FULL);")?;
+        std::fs::copy(&self.db_path, destination)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
     }
 }
 
@@ -316,6 +348,7 @@ mod causal;
 mod clipboard;
 mod clipboard_rows;
 mod content;
+mod document_store;
 mod note_rows;
 mod notes_core;
 mod notes_history;
@@ -328,6 +361,7 @@ mod tests;
 use causal::*;
 use clipboard_rows::*;
 use content::*;
+use document_store::*;
 use note_rows::*;
 
 pub(crate) fn clipboard_attachment_ids(content: &str) -> Vec<String> {

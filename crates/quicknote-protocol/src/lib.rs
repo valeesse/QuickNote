@@ -2,6 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
+pub mod document;
+pub use document::{DocumentBlock, DocumentManifest};
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::FromRow))]
 pub struct Note {
@@ -195,6 +198,10 @@ pub struct SyncEnvelope {
     pub tag: Option<Tag>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_tag: Option<NoteTag>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_manifest: Option<DocumentManifest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub document_blocks: Vec<DocumentBlock>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

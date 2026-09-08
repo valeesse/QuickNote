@@ -1,4 +1,6 @@
-use super::store::{load_note_state, persist_projection, persist_update, ProjectionResult};
+use super::store::{
+    load_note_state, persist_projection, persist_projection_patch, persist_update, ProjectionResult,
+};
 use super::CollabEvent;
 use crate::error::AppError;
 use crate::middleware::{authenticate_token, extract_session_cookie};
@@ -24,7 +26,13 @@ pub struct CollabQuery {
 enum ClientMessage {
     Projection {
         projection_id: Uuid,
-        html: String,
+        markdown: String,
+        state_vector: String,
+    },
+    ProjectionPatch {
+        projection_id: Uuid,
+        patches: Vec<crate::models::TextPatch>,
+        base_state_vector: String,
         state_vector: String,
     },
     Awareness {
@@ -32,8 +40,10 @@ enum ClientMessage {
     },
 }
 
-const MAX_YJS_UPDATE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_PROJECTION_BYTES: usize = 10 * 1024 * 1024;
+const MAX_YJS_UPDATE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PROJECTION_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PROJECTION_PATCHES: usize = 1_000;
+const MAX_PROJECTION_PATCH_INSERT_BYTES: usize = 4 * 1024 * 1024;
 const UPDATE_MAGIC: &[u8; 4] = b"QNUP";
 
 pub async fn note_socket(
@@ -163,32 +173,60 @@ async fn handle_text(
     let Ok(message) = serde_json::from_str(text) else {
         return Ok(());
     };
-    let ClientMessage::Projection {
-        projection_id,
-        html,
-        state_vector,
-    } = message
-    else {
-        let ClientMessage::Awareness { update } = message else {
-            unreachable!()
-        };
-        if update.len() > 128 * 1024 {
-            return Err(AppError::BadRequest("Awareness update is too large".into()));
+    let (projection_id, result) = match message {
+        ClientMessage::Projection {
+            projection_id,
+            markdown,
+            state_vector,
+        } => {
+            if markdown.len() > MAX_PROJECTION_BYTES {
+                return Err(AppError::BadRequest("Projection is too large".into()));
+            }
+            let result =
+                persist_projection(state, user_id, note_id, markdown, &state_vector).await?;
+            (projection_id, result)
         }
-        state.collab_hub.broadcast(
-            &format!("{user_id}:{note_id}"),
-            CollabEvent::Awareness(update),
-        );
-        return Ok(());
+        ClientMessage::ProjectionPatch {
+            projection_id,
+            patches,
+            base_state_vector,
+            state_vector,
+        } => {
+            if patches.len() > MAX_PROJECTION_PATCHES
+                || patches
+                    .iter()
+                    .map(|patch| patch.insert.len())
+                    .sum::<usize>()
+                    > MAX_PROJECTION_PATCH_INSERT_BYTES
+            {
+                return Err(AppError::BadRequest("Projection patch is too large".into()));
+            }
+            let result = persist_projection_patch(
+                state,
+                user_id,
+                note_id,
+                patches,
+                &base_state_vector,
+                &state_vector,
+            )
+            .await?;
+            (projection_id, result)
+        }
+        ClientMessage::Awareness { update } => {
+            if update.len() > 128 * 1024 {
+                return Err(AppError::BadRequest("Awareness update is too large".into()));
+            }
+            state.collab_hub.broadcast(
+                &format!("{user_id}:{note_id}"),
+                CollabEvent::Awareness(update),
+            );
+            return Ok(());
+        }
     };
-    if html.len() > MAX_PROJECTION_BYTES {
-        return Err(AppError::BadRequest("Projection is too large".into()));
-    }
-    let (message_type, version) =
-        match persist_projection(state, user_id, note_id, html, &state_vector).await? {
-            ProjectionResult::Accepted(version) => ("projection_ack", version),
-            ProjectionResult::Stale(version) => ("projection_rejected", version),
-        };
+    let (message_type, version) = match result {
+        ProjectionResult::Accepted(version) => ("projection_ack", version),
+        ProjectionResult::Stale(version) => ("projection_rejected", version),
+    };
     out.send(json_message(serde_json::json!({
         "type": message_type, "projection_id": projection_id, "state_version": version
     })))

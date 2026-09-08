@@ -48,7 +48,7 @@ export function stripMarkdown(text: string): string {
     });
 
     return decodeEntities(doc.body.textContent || "")
-      .replace(/#{1,6}\s/g, "")
+      .replace(/#{1,7}\s/g, "")
       .replace(/[*_~`]/g, "")
       .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
       .replace(/!\[([^\]]*)\]\([^)]+\)/g, "[图片]")
@@ -73,7 +73,7 @@ export function stripMarkdown(text: string): string {
     .replace(/&#x([0-9a-fA-F]+);/g, (_m, code) => String.fromCharCode(parseInt(code, 16)));
 
   return plainText
-    .replace(/#{1,6}\s/g, "")
+    .replace(/#{1,7}\s/g, "")
     .replace(/[*_~`]/g, "")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, "[图片]")

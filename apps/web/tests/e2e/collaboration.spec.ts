@@ -11,13 +11,13 @@ async function authenticate(page: Page, email: string, register = false) {
   await expect(page.getByRole("button", { name: "新建便签" }).first()).toBeVisible();
 }
 
-async function createLegacyNote(page: Page, content: string): Promise<string> {
-  return page.evaluate(async (html) => {
+async function createMarkdownNote(page: Page, content: string): Promise<string> {
+  return page.evaluate(async (markdown) => {
     const response = await fetch("/api/notes", {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: html }),
+      body: JSON.stringify({ content: markdown }),
     });
     if (!response.ok) throw new Error(await response.text());
     return (await response.json()).id as string;
@@ -27,7 +27,7 @@ async function createLegacyNote(page: Page, content: string): Promise<string> {
 async function openNote(page: Page, id: string) {
   await page.goto("/");
   const summary = page.locator(`[data-note-id="${id}"]`);
-  const editor = page.locator(".tiptap");
+  const editor = page.locator(".cm-content");
   await expect(summary.or(editor)).toBeVisible();
   if (!(await editor.isVisible())) await summary.click();
   await expect(editor).toBeVisible();
@@ -45,36 +45,36 @@ test("Yjs source bootstraps once, merges clients, and restores an offline browse
   const secondContext = await browser.newContext();
   const first = await firstContext.newPage();
   await authenticate(first, email, true);
-  const noteId = await createLegacyNote(first, "<p>legacy-source-once</p>");
+  const noteId = await createMarkdownNote(first, "# 协同测试\n\nmarkdown-source-once");
   const second = await loginSecond(secondContext, email);
 
   await Promise.all([openNote(first, noteId), openNote(second, noteId)]);
-  await expect(first.locator(".tiptap")).toContainText("legacy-source-once");
-  await expect(second.locator(".tiptap")).toContainText("legacy-source-once");
-  await expect(first.locator(".tiptap")).not.toContainText("legacy-source-oncelegacy-source-once");
+  await expect(first.locator(".cm-content")).toContainText("markdown-source-once");
+  await expect(second.locator(".cm-content")).toContainText("markdown-source-once");
+  await expect(first.locator(".cm-content")).not.toContainText("markdown-source-oncemarkdown-source-once");
 
   await Promise.all([
-    first.locator(".tiptap").press("End").then(() => first.locator(".tiptap").type(" alpha-live")),
-    second.locator(".tiptap").press("End").then(() => second.locator(".tiptap").type(" beta-live")),
+    first.locator(".cm-content").press("Control+End").then(() => first.locator(".cm-content").type(" alpha-live")),
+    second.locator(".cm-content").press("Control+End").then(() => second.locator(".cm-content").type(" beta-live")),
   ]);
-  await expect(first.locator(".tiptap")).toContainText("alpha-live");
-  await expect(first.locator(".tiptap")).toContainText("beta-live");
-  await expect(second.locator(".tiptap")).toContainText("alpha-live");
-  await expect(second.locator(".tiptap")).toContainText("beta-live");
-  await expect(first.getByText("已保存", { exact: true })).toBeVisible();
+  await expect(first.locator(".cm-content")).toContainText("alpha-live");
+  await expect(first.locator(".cm-content")).toContainText("beta-live");
+  await expect(second.locator(".cm-content")).toContainText("alpha-live");
+  await expect(second.locator(".cm-content")).toContainText("beta-live");
+  await expect(first.getByText("已同步", { exact: true })).toBeVisible();
 
   await secondContext.setOffline(true);
-  await second.locator(".tiptap").press("End");
-  await second.locator(".tiptap").type(" durable-offline");
-  await expect(second.locator(".tiptap")).toContainText("durable-offline");
+  await second.locator(".cm-content").press("Control+End");
+  await second.locator(".cm-content").type(" durable-offline");
+  await expect(second.locator(".cm-content")).toContainText("durable-offline");
   await second.waitForTimeout(500);
   await second.close();
   await secondContext.setOffline(false);
   const restored = await secondContext.newPage();
   await openNote(restored, noteId);
-  await expect(restored.locator(".tiptap")).toContainText("durable-offline");
-  await expect(first.locator(".tiptap")).toContainText("durable-offline");
-  await expect(restored.getByText("已保存", { exact: true })).toBeVisible();
+  await expect(restored.locator(".cm-content")).toContainText("durable-offline");
+  await expect(first.locator(".cm-content")).toContainText("durable-offline");
+  await expect(restored.getByText("已同步", { exact: true })).toBeVisible();
 
   const searchMatches = await restored.evaluate(async () => {
     const response = await fetch("/api/notes/search?q=durable-offline", { credentials: "include" });

@@ -23,7 +23,7 @@ export function MainApp({ userEmail, onLogout }: { userEmail: string; onLogout: 
     updateNote, deleteNote, restoreNote, undoDelete, purgeNote, purgeAllNotes,
     togglePin, updateNoteTags, reorderNotes, loadNotes, loadDeletedNotes, loadVersions,
     restoreVersion, toggleVersionPin, deleteVersion, clearVersions, loadMoreNotes,
-    hasMoreNotes, isLoadingMoreNotes,
+    hasMoreNotes, isLoadingMoreNotes, onPatchSaved, onDocumentMounted, importDocument, editorEpoch,
   } = useNotes();
 
   const clipboard = useClipboard();
@@ -210,14 +210,17 @@ export function MainApp({ userEmail, onLogout }: { userEmail: string; onLogout: 
             <Suspense fallback={<EditorSkeleton showStatusBar />}>
               {activeNote ? (
                 <NoteEditor
-                  key={activeNote.id}
+                  key={`${activeNote.id}:${editorEpoch}`}
                   note={activeNote}
                   onUpdate={updateNote}
+                  onImportFile={importDocument}
                   saveStatus={saveStatus}
                   errorMessage={errorMessage}
                   onOpenHistory={handleOpenHistory}
                   onUpdateTags={updateNoteTags}
                   tags={tags}
+                  onPatchSaved={onPatchSaved}
+                  onDocumentMounted={onDocumentMounted}
                 />
               ) : (
                 <EmptyState

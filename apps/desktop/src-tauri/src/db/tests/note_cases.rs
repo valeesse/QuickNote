@@ -9,7 +9,23 @@ fn note_mutation_and_outbox_commit_together() {
     let loaded = db.get_note(&note.id).unwrap().unwrap();
     assert_eq!(loaded.title, "新标题");
     assert_eq!(db.list_notes().unwrap()[0].preview, "新正文");
-    assert!(db.list_pending_changes(10).unwrap().len() >= 2);
+    let pending = db.list_pending_changes(10).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].entity_id, note.id);
+    assert_eq!(pending[0].operation, "upsert");
+}
+
+#[test]
+fn frequent_edits_coalesce_to_one_pending_entity_state() {
+    let (_dir, db) = database();
+    let note = db.create_note("seed").unwrap();
+    for index in 0..250 {
+        db.update_note(&note.id, &format!("edit-{index}")).unwrap();
+    }
+    let pending = db.list_pending_changes(1000).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].entity_type, "note");
+    assert_eq!(pending[0].entity_id, note.id);
 }
 
 #[test]

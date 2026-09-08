@@ -8,7 +8,26 @@ test("creates, edits, inserts an image, searches, and restores after reload", as
   const editor = page.locator(".tiptap").first();
   await expect(editor).toBeVisible();
 
+  const emptyTitle = page.locator(".cm-empty-card-title-line");
+  await expect(emptyTitle).toContainText("请输入标题");
+  await expect(emptyTitle).toHaveCSS("font-size", "28px");
+  await expect(emptyTitle).toHaveCSS("min-height", "60px");
+  const emptySource = await page.locator(".incremental-editor > div").first().evaluate(
+    (mount: HTMLDivElement & { editorView?: any }) => mount.editorView?.state.doc.toString(),
+  );
+  expect(emptySource).toBe("");
+
   await editor.click();
+  await page.keyboard.type("中文搜索便签");
+  await expect(page.locator(".cm-card-title-placeholder")).toHaveCount(0);
+  const titledSource = await page.locator(".incremental-editor > div").first().evaluate(
+    (mount: HTMLDivElement & { editorView?: any }) => mount.editorView?.state.doc.toString(),
+  );
+  expect(titledSource).toBe("# 中文搜索便签");
+  expect(await editor.innerText()).not.toContain("#");
+  await page.keyboard.press("Control+A");
+  await page.keyboard.press("Backspace");
+  await expect(page.locator(".cm-card-title-placeholder")).toHaveText("请输入标题");
   await page.keyboard.type("中文搜索便签");
   await expect(page.getByText("已保存")).toBeVisible();
 
@@ -23,7 +42,7 @@ test("creates, edits, inserts an image, searches, and restores after reload", as
       "base64"
     ),
   });
-  await expect(page.locator(".tiptap img")).toHaveCount(1);
+  await expect(editor).toContainText("![pixel.png](attachment://");
   await expect(page.getByText("保存中")).toBeVisible();
   await expect(page.getByText("已保存")).toBeVisible();
   await expect
@@ -32,11 +51,19 @@ test("creates, edits, inserts an image, searches, and restores after reload", as
     )
     .toContain("attachment://");
 
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+Home" : "Control+Home");
+  const sourceImage = page.locator(".cm-markdown-image img");
+  await expect(sourceImage).toHaveCount(1);
+  await expect(sourceImage).toHaveAttribute("alt", "pixel.png");
+
+  await page.getByTitle("切换到阅读视图").click();
+  await expect(page.locator(".markdown-preview img")).toHaveCount(1);
+
   await page.reload();
   const restoredNote = noteItem(page, "中文搜索便签");
   await expect(restoredNote).toBeVisible();
   await restoredNote.click();
-  await expect(page.locator(".tiptap img")).toHaveCount(1);
+  await expect(page.locator(".markdown-preview img")).toHaveCount(1);
 
   await page.getByPlaceholder("搜索便签...").fill("中文搜索");
   await expect(noteItem(page, "中文搜索便签")).toBeVisible();
@@ -279,7 +306,7 @@ test("keeps a failed draft journal until a later retry succeeds", async ({ page 
     .toBeNull();
 });
 
-test("keeps Yjs authoritative when a synced HTML projection is stale", async ({ page }) => {
+test("keeps Yjs authoritative when a synced Markdown projection is stale", async ({ page }) => {
   await page.getByTitle("新建便签 (Ctrl+N)").click();
   const editor = page.locator(".tiptap").first();
   await editor.click();
@@ -299,7 +326,7 @@ test("keeps Yjs authoritative when a synced HTML projection is stale", async ({ 
   await expect(editor).not.toContainText("远端新版本");
 });
 
-test("imports markdown and renders markdown shortcuts live", async ({ page }) => {
+test("edits canonical markdown source and renders a sanitized reading view", async ({ page }) => {
   await page.getByTitle("新建便签 (Ctrl+N)").click();
 
   const chooser = page.waitForEvent("filechooser");
@@ -311,25 +338,225 @@ test("imports markdown and renders markdown shortcuts live", async ({ page }) =>
     buffer: Buffer.from("# Markdown 标题\n\n- 任务一", "utf-8"),
   });
 
-  await expect(page.locator(".tiptap h1")).toHaveText("Markdown 标题");
+  await expect(page.locator(".cm-heading-1")).toContainText("Markdown 标题");
 
   const editor = page.locator(".tiptap").first();
   await editor.click();
   await page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
   await page.keyboard.type("# 实时标题");
-  await expect(page.locator(".tiptap h1")).toHaveText("实时标题");
+  await expect(page.locator(".cm-heading-1")).toContainText("实时标题");
 
   await page.keyboard.press("Enter");
   await page.keyboard.type("无*b* 无~~实时~~ 无**粗体** 无==高亮== 无`代码` ");
-  await expect(page.locator(".tiptap em")).toHaveText("b");
-  await expect(page.locator(".tiptap s")).toHaveText("实时");
-  await expect(page.locator(".tiptap strong")).toHaveText("粗体");
-  await expect(page.locator(".tiptap mark")).toHaveText("高亮");
-  await expect(page.locator(".tiptap code")).toHaveText("代码");
-  await expect(editor).toContainText("无b");
+  await expect(editor).toContainText("无*b*");
+
+  await page.getByTitle("切换到阅读视图").click();
+  const preview = page.getByTestId("markdown-preview");
+  await expect(preview.locator("h1")).toContainText("实时标题");
+  await expect(preview.locator("em")).toHaveText("b");
+  await expect(preview.locator("del")).toHaveText("实时");
+  await expect(preview.locator("strong")).toHaveText("粗体");
+  await expect(preview.locator("code")).toHaveText("代码");
+  await expect(preview).not.toContainText("**粗体**");
 
   await expect(page.getByTitle("复制为 Markdown")).toBeVisible();
   await expect(page.getByTitle("导出 Markdown")).toBeVisible();
+});
+
+test("normalizes Word semantics to Markdown and applies the shared document typography", async ({ page }) => {
+  await page.getByTitle("新建便签 (Ctrl+N)").click();
+  await expect(page.locator(".cm-content")).toBeVisible();
+  await page.evaluate((wordHtml) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/html", wordHtml);
+    clipboardData.setData("text/plain", "1 研究方法");
+    document.querySelector<HTMLElement>(".cm-content")!.dispatchEvent(new ClipboardEvent("paste", {
+      bubbles: true,
+      cancelable: true,
+      clipboardData,
+    }));
+  }, `
+        <html><head><style>
+          p.MsoHeading1 { mso-style-name:"Heading 1"; mso-outline-level:1; font-size:16pt; font-weight:bold; }
+          p.MsoHeading2 { mso-style-name:"Heading 2"; mso-outline-level:2; font-size:13pt; font-weight:bold; }
+        </style></head><body>
+          <p class="MsoHeading1"><span>1 研究方法</span></p>
+          <p class="MsoHeading2"><span>1.1 系统建设目标与总体设计原则</span></p>
+          <p class="MsoNormal" style="text-indent:22pt">本研究面向临床决策支持系统，包含<span style="font-weight:bold">文本化信息</span>。</p>
+          <p class="MsoListParagraph" style="mso-list:l0 level1 lfo1"><span style="mso-list:Ignore">1.<span>&nbsp;&nbsp;</span></span><b>知识可更新。</b> 指南变化时更新知识库。</p>
+          <table><tr><td>模型</td><td>参数</td></tr><tr><td>Qwen3</td><td>32B</td></tr></table>
+        </body></html>`);
+
+  const markdown = await page.locator(".incremental-editor > div").first().evaluate((mount: HTMLDivElement & { editorView?: any }) => mount.editorView?.state.doc.toString());
+  expect(markdown).toContain("# 研究方法");
+  expect(markdown).toContain("## 系统建设目标与总体设计原则");
+  expect(markdown).not.toContain("# 1 研究方法");
+  expect(markdown).toContain("**文本化信息**");
+  expect(markdown).toContain("1. **知识可更新。** 指南变化时更新知识库。");
+  expect(markdown).toContain("| 模型 | 参数 |");
+  expect(markdown).toContain("| Qwen3 | 32B |");
+
+  await expect(page.locator(".cm-heading-number").nth(0)).toHaveText("一、");
+  await expect(page.locator(".cm-heading-number").nth(1)).toHaveText("1.1");
+  await page.getByTitle("切换到阅读视图").click();
+  const preview = page.getByTestId("markdown-preview");
+  await expect(preview.locator("h1")).toHaveText("研究方法");
+  await expect(preview.locator("h2")).toContainText("1.1系统建设目标与总体设计原则");
+  await expect(preview.locator("strong").filter({ hasText: "文本化信息" })).toBeVisible();
+  await expect(preview.locator("table")).toBeVisible();
+  const typography = await page.evaluate(() => {
+    const content = document.querySelector<HTMLElement>(".markdown-preview")!;
+    const headingOne = document.querySelector<HTMLElement>(".markdown-preview h1")!;
+    const headingTwo = document.querySelector<HTMLElement>(".markdown-preview h2")!;
+    const titleBlock = document.querySelector<HTMLElement>(".markdown-preview-heading-1")!;
+    const prose = document.querySelector<HTMLElement>(".markdown-preview p")!;
+    const list = document.querySelector<HTMLElement>(".markdown-preview ol")!;
+    const headingOneStyle = getComputedStyle(headingOne);
+    const proseStyle = getComputedStyle(prose);
+    const listStyle = getComputedStyle(list);
+    return {
+      contentWidth: content.getBoundingClientRect().width,
+      headingOneSize: Number.parseFloat(headingOneStyle.fontSize),
+      headingOneLineHeight: Number.parseFloat(headingOneStyle.lineHeight),
+      headingOneBorder: getComputedStyle(titleBlock).borderBottomStyle,
+      headingTwoSize: Number.parseFloat(getComputedStyle(headingTwo).fontSize),
+      bodySize: Number.parseFloat(proseStyle.fontSize),
+      bodyLineHeight: Number.parseFloat(proseStyle.lineHeight),
+      bodyBottomGap: Number.parseFloat(proseStyle.marginBottom),
+      firstLineIndent: Number.parseFloat(proseStyle.textIndent),
+      listPaddingLeft: Number.parseFloat(listStyle.paddingLeft),
+    };
+  });
+  expect(typography.contentWidth).toBeLessThanOrEqual(56 * 16);
+  expect(typography.headingOneSize).toBeCloseTo(28, 1);
+  expect(typography.headingOneLineHeight / typography.headingOneSize).toBeCloseTo(1.35, 2);
+  expect(typography.headingOneBorder).toBe("solid");
+  expect(typography.headingTwoSize).toBeCloseTo(22.4, 1);
+  expect(typography.bodySize).toBeCloseTo(16, 1);
+  expect(typography.bodyLineHeight / typography.bodySize).toBeCloseTo(1.65, 2);
+  expect(typography.bodyBottomGap).toBeCloseTo(8, 1);
+  expect(typography.firstLineIndent).toBe(0);
+  expect(typography.listPaddingLeft / typography.bodySize).toBeCloseTo(1.75, 2);
+});
+
+test("renders Markdown image blocks and uses one shared block-after gap", async ({ page }) => {
+  await page.getByTitle("新建便签 (Ctrl+N)").click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByTitle("导入 Markdown").click();
+  const fileChooser = await chooser;
+  const pixel = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=";
+  await fileChooser.setFiles({
+    name: "rhythm.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from([
+      "# 块节奏",
+      "",
+      "正文段落。",
+      "",
+      `![像素图](${pixel})`,
+      "",
+      "| 名称 | 数量 |",
+      "| --- | ---: |",
+      "| 苹果 | 2 |",
+    ].join("\n"), "utf-8"),
+  });
+
+  const projectedImage = page.locator('.cm-markdown-image img[alt="像素图"]');
+  await expect(projectedImage).toBeVisible();
+  const sourceRhythm = await page.locator(".cm-content").evaluate((root) => {
+    const lines = Array.from(root.querySelectorAll<HTMLElement>(".cm-line"));
+    const paragraph = lines.find((line) => line.textContent?.includes("正文段落"))!;
+    const empty = lines.find((line) => !line.textContent?.trim())!;
+    const image = lines.find((line) => line.querySelector(".cm-markdown-image"))!;
+    const tableHeader = lines.find((line) => line.textContent?.includes("名称"))!;
+    const tableDelimiter = lines.find((line) => line.textContent?.includes("---"))!;
+    const tableEnd = lines.find((line) => line.textContent?.includes("苹果"))!;
+    return [paragraph, empty, image, tableHeader, tableDelimiter, tableEnd].map((line) => ({
+      paddingBottom: Number.parseFloat(getComputedStyle(line).paddingBottom),
+      lineHeight: Number.parseFloat(getComputedStyle(line).lineHeight),
+      height: line.getBoundingClientRect().height,
+    }));
+  });
+  expect([sourceRhythm[0], sourceRhythm[1], sourceRhythm[2], sourceRhythm[5]]
+    .every((item) => Math.abs(item!.paddingBottom - 8) < 1)).toBe(true);
+  expect(sourceRhythm[3]!.paddingBottom).toBe(0);
+  expect(sourceRhythm[4]!.paddingBottom).toBe(0);
+  expect(sourceRhythm[1]!.height).toBeCloseTo(sourceRhythm[1]!.lineHeight + 8, 1);
+  await projectedImage.click();
+  await expect(page.locator(".cm-content")).toContainText("![像素图](data:image/png;base64,");
+  await page.getByTitle("切换到阅读视图").click();
+  const preview = page.getByTestId("markdown-preview");
+  await expect(preview.locator('img[alt="像素图"]')).toBeVisible();
+  await expect(preview.locator("table")).toBeVisible();
+  const gaps = await preview.evaluate((root) => {
+    const heading = root.querySelector<HTMLElement>(".markdown-preview-heading")!;
+    const paragraph = Array.from(root.querySelectorAll<HTMLElement>("p")).find((item) => item.textContent?.includes("正文段落"))!;
+    const imageParagraph = root.querySelector<HTMLImageElement>('img[alt="像素图"]')!.closest<HTMLElement>("p")!;
+    const table = root.querySelector<HTMLElement>("table")!;
+    return [heading, paragraph, imageParagraph, table].map((element) => Number.parseFloat(getComputedStyle(element).marginBottom));
+  });
+  expect(new Set(gaps)).toEqual(new Set([8]));
+});
+
+test("applies one block rhythm to adjacent text and empty paragraphs", async ({ page }) => {
+  await page.getByTitle("新建便签 (Ctrl+N)").click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByTitle("导入 Markdown").click();
+  const fileChooser = await chooser;
+  await fileChooser.setFiles({
+    name: "paragraph-rhythm.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from([
+      "# 卡片标题",
+      "## 相邻标题",
+      "第一段",
+      "第二段很长，用于验证自动折行只增加行高，不会在同一段的视觉折行之间重复增加段后间距。".repeat(12),
+      "",
+      "第三段",
+    ].join("\n"), "utf-8"),
+  });
+
+  const metrics = await page.locator(".cm-content").evaluate((root) => {
+    const lines = Array.from(root.querySelectorAll<HTMLElement>(".cm-line"));
+    const measure = (line: HTMLElement) => {
+      const style = getComputedStyle(line);
+      return {
+        height: line.getBoundingClientRect().height,
+        lineHeight: Number.parseFloat(style.lineHeight),
+        paddingBottom: Number.parseFloat(style.paddingBottom),
+      };
+    };
+    return {
+      first: measure(lines.find((line) => line.textContent === "第一段")!),
+      wrapped: measure(lines.find((line) => line.textContent?.startsWith("第二段很长"))!),
+      empty: measure(lines.find((line) => !line.textContent?.trim())!),
+      third: measure(lines.find((line) => line.textContent === "第三段")!),
+    };
+  });
+  for (const item of [metrics.first, metrics.wrapped, metrics.empty, metrics.third]) {
+    expect(item.paddingBottom).toBeCloseTo(8, 1);
+  }
+  expect(metrics.first.height).toBeCloseTo(metrics.first.lineHeight + 8, 1);
+  expect(metrics.empty.height).toBeCloseTo(metrics.first.height, 1);
+  expect(metrics.third.height).toBeCloseTo(metrics.first.height, 1);
+  const wrappedVisualLines = (metrics.wrapped.height - metrics.wrapped.paddingBottom) / metrics.wrapped.lineHeight;
+  expect(wrappedVisualLines).toBeCloseTo(Math.round(wrappedVisualLines), 1);
+
+  await page.getByTitle("切换到阅读视图").click();
+  const preview = page.getByTestId("markdown-preview");
+  await expect(preview.locator("p")).toHaveCount(3);
+  await expect(preview.locator(".markdown-preview-empty-paragraph")).toHaveCount(1);
+  const previewRhythm = await preview.evaluate((root) => {
+    const paragraphs = Array.from(root.querySelectorAll<HTMLElement>("p"));
+    const empty = root.querySelector<HTMLElement>(".markdown-preview-empty-paragraph")!;
+    return {
+      margins: paragraphs.map((paragraph) => Number.parseFloat(getComputedStyle(paragraph).marginBottom)),
+      emptyHeight: empty.getBoundingClientRect().height,
+      lineHeight: Number.parseFloat(getComputedStyle(root.querySelector<HTMLElement>(".markdown-preview")!).lineHeight),
+    };
+  });
+  expect(new Set(previewRhythm.margins)).toEqual(new Set([8]));
+  expect(previewRhythm.emptyHeight).toBeCloseTo(previewRhythm.lineHeight + 8, 1);
 });
 
 test("numbers seven heading levels dynamically and round-trips markdown tables", async ({ page }) => {
@@ -356,29 +583,24 @@ test("numbers seven heading levels dynamically and round-trips markdown tables",
     ].join("\n"), "utf-8"),
   });
 
-  const headings = page.locator(".tiptap :is(h1, h2, h3, h4, h5, h6, h7)");
+  const headings = page.locator(".cm-heading-line");
   await expect(headings).toHaveCount(4);
-  await expect(headings.nth(0)).toHaveAttribute("data-heading-number", "一、");
-  await expect(headings.nth(1)).toHaveAttribute("data-heading-number", "1.1 ");
-  await expect(headings.nth(2)).toHaveAttribute("data-heading-number", "1.1.1.1.1.1.1 ");
-  await expect(headings.nth(3)).toHaveAttribute("data-heading-number", "二、");
-  await expect(page.locator(".tiptap h7")).toHaveText("深层标题");
+  await expect(page.locator(".cm-heading-number").nth(0)).toHaveText("一、");
+  await expect(page.locator(".cm-heading-number").nth(1)).toHaveText("1.1");
+  await expect(page.locator(".cm-heading-number").nth(2)).toHaveText("•");
+  await expect(page.locator(".cm-heading-number").nth(3)).toHaveText("二、");
+  await expect(page.locator(".cm-heading-7")).toContainText("深层标题");
 
   // Adding a chapter before the first one must immediately renumber all later headings.
-  await headings.nth(0).click();
-  await page.keyboard.press("Home");
-  await page.keyboard.press("Enter");
-  await page.keyboard.type("# 新章节 ");
-  await expect(page.locator(".tiptap h1").nth(0)).toHaveAttribute("data-heading-number", "一、");
-  await expect(page.locator(".tiptap h1").nth(1)).toHaveAttribute("data-heading-number", "二、");
-  await expect(page.locator(".tiptap h1").nth(2)).toHaveAttribute("data-heading-number", "三、");
+  await page.locator(".incremental-editor > div").first().evaluate((mount: HTMLDivElement & { editorView?: any }) => {
+    mount.editorView?.dispatch({ changes: { from: 0, insert: "# 新章节\n\n" } });
+  });
+  await expect(page.locator(".cm-heading-number").nth(0)).toHaveText("一、");
+  await expect(page.locator(".cm-heading-number").nth(1)).toHaveText("二、");
+  await expect(page.locator(".cm-heading-number").nth(2)).toHaveText("2.1");
+  await expect(page.locator(".cm-heading-number").nth(4)).toHaveText("三、");
 
-  await expect(page.locator(".tiptap table")).toBeVisible();
-  await expect(page.locator(".tiptap th")).toHaveCount(2);
-  await expect(page.locator(".tiptap td")).toHaveCount(2);
-  await page.locator(".tiptap td").first().click();
-  await page.getByTitle("在下方添加行").click();
-  await expect(page.locator(".tiptap td")).toHaveCount(4);
+  await expect(page.locator(".tiptap")).toContainText("| 苹果 | 2 |");
 
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.getByTitle("复制为 Markdown").click();
@@ -391,6 +613,244 @@ test("numbers seven heading levels dynamically and round-trips markdown tables",
   await expect(page.getByTitle("标题 5")).toHaveCount(0);
   await expect(page.getByTitle("标题 6")).toHaveCount(0);
   await expect(page.getByTitle("标题 7")).toHaveCount(0);
+
+  await page.getByTitle("显示悬浮目录").click();
+  const tableOfContents = page.getByRole("navigation", { name: "文档目录" });
+  await expect(tableOfContents).toBeVisible();
+  await expect(tableOfContents.getByRole("button", { name: /2\.1 范围/ })).toBeVisible();
+  await tableOfContents.getByRole("button", { name: "折叠第一章" }).click();
+  await expect(tableOfContents.getByRole("button", { name: /2\.1 范围/ })).toBeHidden();
+  await tableOfContents.getByRole("button", { name: "展开第一章" }).click();
+  await expect(tableOfContents.getByRole("button", { name: /2\.1 范围/ })).toBeVisible();
+
+  await tableOfContents.getByRole("button", { name: /三、 第二章/ }).click();
+  await expect(page.locator(".cm-content")).toContainText("第二章");
+
+  await page.reload();
+  await noteItem(page, "第一章").click();
+  await expect(page.getByRole("navigation", { name: "文档目录" })).toBeVisible();
+  await page.getByTitle("隐藏悬浮目录").click();
+  await expect(page.getByRole("navigation", { name: "文档目录" })).toHaveCount(0);
+});
+
+test("hides Markdown punctuation while preserving canonical source", async ({ page }) => {
+  await page.getByTitle("新建便签 (Ctrl+N)").click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByTitle("导入 Markdown").click();
+  const fileChooser = await chooser;
+  const source = [
+    "## Qwen3-32B模型的选型依据",
+    "",
+    "6. **复杂临床信息综合能力。** 正文包含 *斜体*、~~删除内容~~ 与 [链接](https://example.com)。",
+  ].join("\n");
+  await fileChooser.setFiles({
+    name: "hidden-markers.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from(source, "utf-8"),
+  });
+
+  await expect(page.locator(".cm-heading-number").first()).toHaveText("1.1");
+  const rendered = await page.locator(".cm-content").innerText();
+  expect(rendered).not.toContain("##");
+  expect(rendered).not.toContain("**");
+  expect(rendered).not.toContain("~~");
+  expect(rendered).not.toContain("](https://example.com)");
+  expect(rendered).toContain("复杂临床信息综合能力。");
+  expect(rendered).toContain("链接");
+
+  const stored = await page.locator(".incremental-editor > div").first().evaluate((mount: HTMLDivElement & { editorView?: any }) =>
+    mount.editorView?.state.doc.toString());
+  expect(stored).toBe(source);
+});
+
+test("uses local deep-heading numbers and folds each heading section", async ({ page }) => {
+  await page.getByTitle("新建便签 (Ctrl+N)").click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByTitle("导入 Markdown").click();
+  const fileChooser = await chooser;
+  await fileChooser.setFiles({
+    name: "foldable-outline.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from([
+      "# 第一章",
+      "一级正文",
+      "## 二级标题",
+      "二级正文",
+      "#### 四级标题",
+      "四级正文",
+      "##### 五级标题",
+      "五级正文",
+      "###### 六级标题",
+      "六级正文",
+      "####### 七级标题",
+      "七级正文",
+      "# 第二章",
+      "第二章正文",
+    ].join("\n"), "utf-8"),
+  });
+
+  const editor = page.locator(".tiptap");
+  await expect(page.locator(".cm-heading-number").nth(1)).toHaveText("1.1");
+  await expect(page.locator(".cm-heading-number").nth(2)).toHaveText("1.1.1.1");
+  await expect(page.locator(".cm-heading-number").nth(3)).toHaveText("(1)");
+  await expect(page.locator(".cm-heading-number").nth(4)).toHaveText("a.");
+  await expect(page.locator(".cm-heading-number").nth(5)).toHaveText("•");
+
+  const titlePresentation = await page.evaluate(() => {
+    const headings = Array.from(document.querySelectorAll<HTMLElement>(".cm-heading-1"));
+    return headings.map((heading) => ({
+      cardTitle: heading.classList.contains("cm-card-title-line"),
+      borderWidth: getComputedStyle(heading, "::after").borderBottomWidth,
+      numberVisible: heading.querySelector<HTMLElement>(".cm-heading-number")!.getBoundingClientRect().width > 0,
+    }));
+  });
+  expect(titlePresentation[0]).toEqual({ cardTitle: true, borderWidth: "1px", numberVisible: false });
+  expect(titlePresentation[1]).toEqual({ cardTitle: false, borderWidth: "0px", numberVisible: true });
+
+  for (const selector of [".cm-heading-1:not(.cm-card-title-line)", ".cm-heading-2", ".cm-heading-4", ".cm-heading-7"]) {
+    const centers = await page.locator(selector).first().evaluate((heading) => {
+      const headingRect = heading.getBoundingClientRect();
+      const style = getComputedStyle(heading);
+      const numberRect = heading.querySelector(".cm-heading-number-toggle")!.getBoundingClientRect();
+      return {
+        firstLine: headingRect.top + Number.parseFloat(style.paddingTop) + Number.parseFloat(style.lineHeight) / 2,
+        number: numberRect.top + numberRect.height / 2,
+      };
+    });
+    expect(Math.abs(centers.firstLine - centers.number)).toBeLessThan(1);
+  }
+
+  const bodyLeft = await editor.getByText("五级正文", { exact: true }).evaluate((element) => element.getBoundingClientRect().left);
+  for (const selector of [".cm-heading-5", ".cm-heading-6", ".cm-heading-7"]) {
+    const headingLeft = await page.locator(selector).evaluate((element) => element.getBoundingClientRect().left);
+    expect(headingLeft).toBe(bodyLeft);
+  }
+
+  // A hanging number must not move or cover the heading text.
+  const longNumberLayout = await page.locator(".cm-heading-4").evaluate((heading) => {
+    const number = heading.querySelector<HTMLButtonElement>(".cm-heading-number-toggle")!;
+    const numberRect = number.getBoundingClientRect();
+    const headingRect = heading.getBoundingClientRect();
+    const editorRect = heading.closest(".incremental-editor")!.getBoundingClientRect();
+    return {
+      editorLeft: editorRect.left,
+      numberLeft: numberRect.left,
+      numberRight: numberRect.right,
+      headingLeft: headingRect.left,
+    };
+  });
+  expect(longNumberLayout.numberLeft).toBeGreaterThanOrEqual(longNumberLayout.editorLeft);
+  expect(longNumberLayout.numberRight).toBeLessThan(longNumberLayout.headingLeft);
+
+  const levelFiveHeading = page.locator(".cm-heading-5");
+  const levelFiveNumber = levelFiveHeading.locator(".cm-heading-number-toggle");
+  await expect(levelFiveNumber).toHaveCSS("min-width", "24px");
+  await expect(levelFiveNumber).toHaveCSS("min-height", "24px");
+  await levelFiveNumber.hover();
+  await expect(levelFiveNumber).toHaveCSS("background-color", "rgb(241, 245, 249)");
+  const headingTopBeforeFold = await levelFiveHeading.evaluate((element) => element.getBoundingClientRect().top);
+  await levelFiveNumber.click();
+  await expect(editor.getByText("五级正文", { exact: true })).toBeHidden();
+  await expect(editor.getByText("六级标题", { exact: true })).toBeHidden();
+  await expect(levelFiveHeading).toBeVisible();
+  await expect(levelFiveNumber).toHaveAttribute("aria-label", "展开五级标题");
+  await expect(levelFiveNumber).toHaveAttribute("aria-expanded", "false");
+  await expect(levelFiveNumber).toHaveCSS("background-color", "rgb(239, 246, 255)");
+  const headingTopAfterFold = await levelFiveHeading.evaluate((element) => element.getBoundingClientRect().top);
+  expect(Math.abs(headingTopAfterFold - headingTopBeforeFold)).toBeLessThan(2);
+  const selectedLineAfterFold = await page.locator(".incremental-editor > div").first().evaluate((mount: HTMLDivElement & { editorView?: any }) => {
+    const view = mount.editorView;
+    return view?.state.doc.lineAt(view.state.selection.main.head).text;
+  });
+  expect(selectedLineAfterFold).toBe("##### 五级标题");
+  await expect(editor).toContainText("第二章");
+  await levelFiveNumber.click();
+  await expect(editor.getByText("五级正文", { exact: true })).toBeVisible();
+
+  await page.locator(".cm-heading-7 .cm-heading-number-toggle").click();
+  await expect(editor.getByText("七级正文", { exact: true })).toBeHidden();
+  await expect(editor).toContainText("第二章");
+  await page.locator(".cm-heading-7 .cm-heading-number-toggle").click();
+  await expect(editor.getByText("七级正文", { exact: true })).toBeVisible();
+
+  await page.getByTitle("切换到阅读视图").click();
+  const preview = page.getByTestId("markdown-preview");
+  await expect(page.locator(".cm-heading-toggle, .markdown-preview-fold")).toHaveCount(0);
+  await expect(preview.locator(".markdown-preview-card-title")).toHaveCount(1);
+  await expect(preview.locator(".markdown-preview-card-title h1")).toHaveText("第一章");
+  await expect(preview.locator(".markdown-preview-heading-1").nth(1)).toHaveCSS("border-bottom-width", "0px");
+  await expect(preview.locator(".markdown-preview-heading-5")).toContainText("(1)五级标题");
+  await expect(preview.locator(".markdown-preview-heading-7 h6")).toHaveCSS("font-size", "16px");
+  await preview.getByRole("button", { name: "折叠五级标题" }).click();
+  await expect(preview.getByText("五级正文", { exact: true })).toHaveCount(0);
+  await expect(preview.getByText("六级标题", { exact: true })).toHaveCount(0);
+  await preview.getByRole("button", { name: "展开五级标题" }).click();
+  await expect(preview.getByText("五级正文", { exact: true })).toBeVisible();
+});
+
+test("sizes the symmetric heading gutter from the widest document number", async ({ page }) => {
+  await page.getByTitle("新建便签 (Ctrl+N)").click();
+  const source: string[] = [];
+  for (let index = 1; index <= 10; index += 1) source.push(`# 章 ${index}`);
+  for (let index = 1; index <= 10; index += 1) source.push(`## 二级 ${index}`);
+  for (let index = 1; index <= 10; index += 1) source.push(`### 三级 ${index}`);
+  for (let index = 1; index <= 10; index += 1) source.push(`#### 四级 ${index}`);
+
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByTitle("导入 Markdown").click();
+  const fileChooser = await chooser;
+  await fileChooser.setFiles({
+    name: "two-digit-outline.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from(source.join("\n"), "utf-8"),
+  });
+
+  await page.locator(".incremental-editor > div").first().evaluate((mount: HTMLDivElement & { editorView?: any }) => {
+    const view = mount.editorView;
+    const target = "#### 四级 10";
+    for (let lineNumber = 1; lineNumber <= view.state.doc.lines; lineNumber += 1) {
+      const line = view.state.doc.line(lineNumber);
+      if (line.text !== target) continue;
+      view.dispatch({ selection: { anchor: line.from }, scrollIntoView: true });
+      break;
+    }
+  });
+
+  const targetHeading = page.locator(".cm-heading-4").filter({ hasText: "四级 10" });
+  const targetNumber = targetHeading.locator(".cm-heading-number-toggle");
+  await expect(targetNumber).toHaveText("10.10.10.10");
+  const sourceLayout = await targetHeading.evaluate((heading) => {
+    const numberRect = heading.querySelector(".cm-heading-number-toggle")!.getBoundingClientRect();
+    const headingRect = heading.getBoundingClientRect();
+    const editor = heading.closest<HTMLElement>(".cm-editor")!;
+    const contentStyle = getComputedStyle(heading.closest(".cm-content")!);
+    return {
+      editorLeft: editor.getBoundingClientRect().left,
+      numberLeft: numberRect.left,
+      numberRight: numberRect.right,
+      headingLeft: headingRect.left,
+      paddingLeft: Number.parseFloat(contentStyle.paddingLeft),
+      paddingRight: Number.parseFloat(contentStyle.paddingRight),
+      gutter: Number.parseFloat(getComputedStyle(editor).getPropertyValue("--md-heading-gutter")),
+      numberWidth: numberRect.width,
+    };
+  });
+  expect(sourceLayout.numberLeft).toBeGreaterThanOrEqual(sourceLayout.editorLeft);
+  expect(sourceLayout.numberLeft - sourceLayout.editorLeft).toBeGreaterThanOrEqual(15);
+  expect(sourceLayout.numberRight).toBeLessThan(sourceLayout.headingLeft);
+  expect(Math.abs(sourceLayout.paddingLeft - sourceLayout.paddingRight)).toBeLessThan(0.1);
+  expect(sourceLayout.gutter).toBeGreaterThanOrEqual(sourceLayout.numberWidth + 21);
+
+  await page.getByTitle("切换到阅读视图").click();
+  const previewPadding = await page.locator(".markdown-preview").evaluate((preview) => {
+    const style = getComputedStyle(preview);
+    return {
+      left: Number.parseFloat(style.paddingLeft),
+      right: Number.parseFloat(style.paddingRight),
+    };
+  });
+  expect(Math.abs(previewPadding.left - previewPadding.right)).toBeLessThan(0.1);
+  expect(Math.abs(previewPadding.left - sourceLayout.paddingLeft)).toBeLessThan(0.1);
 });
 
 test("captures, searches, pins, copies, and deletes clipboard history", async ({ page }) => {
@@ -570,7 +1030,7 @@ test("returns quickly to the top of notes and clipboard history", async ({ page 
   await page.reload();
   await noteItem(page, "长便签").click();
 
-  const noteScroller = page.locator(".editor-shell__scroller");
+  const noteScroller = page.locator(".cm-scroller");
   const topButton = page.getByRole("button", { name: "返回顶部" });
   await expect(noteScroller).toBeVisible();
   await expect(topButton).toHaveCount(0);
